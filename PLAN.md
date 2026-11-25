@@ -19,6 +19,7 @@ Each stage ends in a check you can run, not a claim.
 | 2. Streaming loader | Loads a model file larger than the memory budget and serves tensors under that budget. The design is picked with `architect` from the 1b numbers. |
 | 3. Elastic resizing | On a predicted game launch, the budget shrinks and footprint drops below a target before the game finishes loading. It grows back after the game quits. Measured end to end. |
 | 4. Learned prefetch | A small predictor beats LRU-only residency on hit rate for a recorded access trace. |
+| 5. Menu-bar app | A macOS menu-bar icon shows, within 1 s of a change, the runtime's memory budget, its current footprint, the pressure level and the last shrink or grow with its cause (e.g. "shrank for Chess"). The menu can pause and resume elastic resizing. It reads the runtime's state over a local socket rather than polling `elastic stats`. |
 
 ## Hardware target
 
@@ -39,3 +40,4 @@ Apple M3, 16 GB, macOS 26. The CI runner is arm64 macOS but has different memory
 - [ ] 2. Streaming loader (design via `architect` after 1b)
 - [ ] 3. Elastic resizing
 - [ ] 4. Learned prefetch
+- [ ] 5. Menu-bar app (Swift `MenuBarExtra` vs a Rust tray crate, decided via `architect` once stage 3 exposes state)
