@@ -416,13 +416,25 @@ pub fn run(config: &Config, mut on_trial: impl FnMut(&Trial)) -> io::Result<Repo
     })
 }
 
-/// Snapshots at each [`SETTLE`] point, measured from `released_at`.
-fn settle(released_at: Instant) -> io::Result<[Snapshot; 2]> {
-    let at = |delay: Duration| {
-        thread::sleep(delay.saturating_sub(released_at.elapsed()));
-        Snapshot::take()
+/// Runs the release `call` and times it, then takes a snapshot just after it returns and at
+/// each [`SETTLE`] point after it returns.
+///
+/// Returns what `call` kept, the call's duration in ns, the snapshot just after it, and the
+/// settled snapshots.
+fn release<T, S>(
+    call: impl FnOnce() -> io::Result<T>,
+    mut snapshot: impl FnMut() -> io::Result<S>,
+) -> io::Result<(T, u64, S, [S; 2])> {
+    let start = Instant::now();
+    let kept = call()?;
+    let returned = Instant::now();
+    let released = snapshot()?;
+    let mut at = |delay: Duration| {
+        thread::sleep(delay.saturating_sub(returned.elapsed()));
+        snapshot()
     };
-    Ok([at(SETTLE[0])?, at(SETTLE[1])?])
+    let settled = [at(SETTLE[0])?, at(SETTLE[1])?];
+    Ok((kept, nanos(returned - start), released, settled))
 }
 
 fn words_per_page(page_size: Bytes) -> usize {
@@ -472,26 +484,22 @@ fn anon_trial(
     });
     let filled = Snapshot::take()?;
 
-    let start = Instant::now();
-    let kept = match mechanism {
-        Mechanism::Control => Some(region),
-        Mechanism::Munmap => {
-            region.unmap()?;
-            None
-        }
-        Mechanism::Dontneed => region.advise(sys::MADV_DONTNEED).map(|()| Some(region))?,
-        Mechanism::Free => region.advise(sys::MADV_FREE).map(|()| Some(region))?,
-        Mechanism::FreeReusable => region
-            .advise(sys::MADV_FREE_REUSABLE)
-            .map(|()| Some(region))?,
-        Mechanism::Purgeable => region
-            .set_purgeable_state(sys::VM_PURGABLE_VOLATILE)
-            .map(|_| Some(region))?,
-        Mechanism::FileMunmap | Mechanism::FileDontneed => unreachable!("file mechanism"),
-    };
-    let release_ns = nanos(start.elapsed());
-    let released = Snapshot::take()?;
-    let settled = settle(start)?;
+    let (kept, release_ns, released, settled) = release(
+        || match mechanism {
+            Mechanism::Control => Ok(Some(region)),
+            Mechanism::Munmap => region.unmap().map(|()| None),
+            Mechanism::Dontneed => region.advise(sys::MADV_DONTNEED).map(|()| Some(region)),
+            Mechanism::Free => region.advise(sys::MADV_FREE).map(|()| Some(region)),
+            Mechanism::FreeReusable => region
+                .advise(sys::MADV_FREE_REUSABLE)
+                .map(|()| Some(region)),
+            Mechanism::Purgeable => region
+                .set_purgeable_state(sys::VM_PURGABLE_VOLATILE)
+                .map(|_| Some(region)),
+            Mechanism::FileMunmap | Mechanism::FileDontneed => unreachable!("file mechanism"),
+        },
+        Snapshot::take,
+    )?;
 
     let mut purged = None;
     let (reuse_ns, mut region) = match (mechanism, kept) {
@@ -546,9 +554,8 @@ fn anon_trial(
 
 /// Writes `len` bytes of `seed`'s data with the buffer cache turned off, so the file's pages
 /// start out on SSD only.
-fn write_weights(path: &Path, len: usize, seed: u64) -> io::Result<()> {
-    let mut file = File::create(path)?;
-    sys::set_nocache(&file)?;
+fn write_weights(file: &mut File, len: usize, seed: u64) -> io::Result<()> {
+    sys::set_nocache(file)?;
     let mut chunk = Vec::with_capacity(CHUNK);
     for start in (0..len).step_by(CHUNK) {
         chunk.clear();
@@ -589,10 +596,42 @@ fn file_trial(
         "elastic-bench-{}-{seed:016x}.bin",
         std::process::id()
     ));
-    write_weights(&path, len, seed)?;
-    let result = file_trial_on(mechanism, repeat, len, page_size, seed, &path);
-    fs::remove_file(&path)?;
-    result
+    let weights = TempFile::create(path, |file| write_weights(file, len, seed))?;
+    let trial = file_trial_on(mechanism, repeat, len, page_size, seed, weights.path())?;
+    weights.remove()?;
+    Ok(trial)
+}
+
+/// A file the bench wrote. A successful trial removes it with [`TempFile::remove`], which
+/// reports a failed removal; on any error path, dropping it removes the file best-effort so a
+/// failed write or trial leaves nothing on disk behind the original error.
+struct TempFile(Option<PathBuf>);
+
+impl TempFile {
+    /// Creates `path` and fills it with `write`, removing it again if `write` fails.
+    fn create(path: PathBuf, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<Self> {
+        let mut file = File::create(&path)?;
+        let temp = Self(Some(path));
+        write(&mut file)?;
+        Ok(temp)
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("not yet removed")
+    }
+
+    /// Removes the file, returning the error if it can't be removed.
+    fn remove(mut self) -> io::Result<()> {
+        fs::remove_file(self.0.take().expect("not yet removed"))
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 fn file_trial_on(
@@ -621,18 +660,14 @@ fn file_trial_on(
     }
     let filled = Snapshot::take()?;
 
-    let start = Instant::now();
-    let kept = match mechanism {
-        Mechanism::FileMunmap => {
-            map.unmap()?;
-            None
-        }
-        Mechanism::FileDontneed => map.advise(sys::MADV_DONTNEED).map(|()| Some(map))?,
-        _ => unreachable!("anonymous mechanism"),
-    };
-    let release_ns = nanos(start.elapsed());
-    let released = Snapshot::take()?;
-    let settled = settle(start)?;
+    let (kept, release_ns, released, settled) = release(
+        || match mechanism {
+            Mechanism::FileMunmap => map.unmap().map(|()| None),
+            Mechanism::FileDontneed => map.advise(sys::MADV_DONTNEED).map(|()| Some(map)),
+            _ => unreachable!("anonymous mechanism"),
+        },
+        Snapshot::take,
+    )?;
 
     let (reuse_ns, map) = match kept {
         Some(map) => (None, map),
@@ -840,6 +875,53 @@ mod tests {
             settled: [released; 2],
             refaulted: released,
         }
+    }
+
+    #[test]
+    fn settle_snapshots_wait_from_when_the_release_returns() {
+        let call = Duration::from_millis(150);
+        let (returned, ns, _, settled) = release(
+            || {
+                thread::sleep(call);
+                Ok(Instant::now())
+            },
+            || Ok(Instant::now()),
+        )
+        .unwrap();
+        assert!(ns >= nanos(call));
+        for (taken, delay) in settled.into_iter().zip(SETTLE) {
+            assert!(
+                taken - returned >= delay,
+                "{:?} < {delay:?}",
+                taken - returned
+            );
+        }
+    }
+
+    #[test]
+    fn weights_file_is_removed_when_writing_it_fails() {
+        let path =
+            std::env::temp_dir().join(format!("elastic-test-weights-{}.bin", std::process::id()));
+        let failed = TempFile::create(path.clone(), |file| {
+            file.write_all(&[1; 4096])?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(failed.is_err());
+        assert!(!path.exists());
+
+        let written = TempFile::create(path.clone(), |file| file.write_all(&[1; 4096])).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 4096);
+        drop(written);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn removing_the_weights_file_reports_failure() {
+        let path =
+            std::env::temp_dir().join(format!("elastic-test-remove-{}.bin", std::process::id()));
+        let written = TempFile::create(path.clone(), |file| file.write_all(&[1; 16])).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(written.remove().is_err());
     }
 
     #[test]
