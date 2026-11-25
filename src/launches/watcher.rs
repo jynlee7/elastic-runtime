@@ -144,15 +144,13 @@ fn update(
 
 /// The event for `pid` running `exe`, if it is the main executable of a foreground app.
 ///
-/// Helpers nested inside a bundle (`Game.app/Contents/Frameworks/Helper.app/...`) are skipped,
-/// so one launch is one event.
+/// Every other executable in the bundle is skipped, so one launch is one event: nested helper
+/// apps (`Game.app/Contents/Frameworks/Helper.app/...`) and siblings of the main executable
+/// in `Contents/MacOS`, such as a launcher's crash handler.
 fn launch(pid: libc::pid_t, exe: &Path, at: SystemTime) -> Option<LaunchEvent> {
     let path = enclosing_app(exe)?;
-    if exe.parent() != Some(&path.join("Contents/MacOS")) {
-        return None;
-    }
     let bundle = BundleInfo::read(&path).ok()?;
-    if bundle.background_only {
+    if exe != bundle.executable || bundle.background_only {
         return None;
     }
     let name = bundle
@@ -242,6 +240,40 @@ mod tests {
         let helper = "/System/Applications/Chess.app/Contents/Resources/sjeng.ChessEngine";
         let mut scans = Scans::new();
         assert_eq!(scans.at(0, &[(8, Some(helper))]), []);
+    }
+
+    #[test]
+    fn sibling_of_the_main_executable_is_not_reported() {
+        let photos = "/System/Applications/Photos.app/Contents/MacOS/Photos";
+        let relauncher = "/System/Applications/Photos.app/Contents/MacOS/PhotosRelauncher";
+        let mut scans = Scans::new();
+        assert_eq!(scans.at(0, &[(8, Some(relauncher))]), []);
+        let photos_launch = vec![(9, "com.apple.Photos".to_owned())];
+        assert_eq!(
+            scans.at(100, &[(8, Some(relauncher)), (9, Some(photos))]),
+            photos_launch
+        );
+    }
+
+    #[test]
+    fn executable_named_unlike_the_bundle_is_matched_by_cf_bundle_executable() {
+        let root = std::env::temp_dir().join(format!("elastic-runner-{}", std::process::id()));
+        let bundle = root.join("Game.app");
+        std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), "test.game".into());
+        info.insert("CFBundleExecutable".into(), "Runner".into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(bundle.join("Contents/Info.plist"))
+            .unwrap();
+        let runner = bundle.join("Contents/MacOS/Runner");
+        let named_like_bundle = bundle.join("Contents/MacOS/Game");
+        let mut scans = Scans::new();
+        let named = scans.at(0, &[(8, Some(named_like_bundle.to_str().unwrap()))]);
+        let main = scans.at(100, &[(9, Some(runner.to_str().unwrap()))]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(named, []);
+        assert_eq!(main, vec![(9, "test.game".to_owned())]);
     }
 
     #[test]

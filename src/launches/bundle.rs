@@ -35,6 +35,9 @@ pub struct BundleInfo {
     pub bundle_id: Option<String>,
     pub name: Option<String>,
     pub category: Option<AppCategory>,
+    /// The main executable, `Contents/MacOS/<CFBundleExecutable>`. Without that key, the bundle's
+    /// name minus `.app`, which is what `CFBundle` falls back to.
+    pub executable: PathBuf,
     /// `LSBackgroundOnly` or `LSUIElement`: a daemon or agent, not an app the user launched.
     pub background_only: bool,
 }
@@ -55,10 +58,16 @@ impl BundleInfo {
                     || v.as_signed_integer() == Some(1)
             })
         };
+        let macos = bundle.join("Contents/MacOS");
+        let executable = match string("CFBundleExecutable") {
+            Some(name) => macos.join(name),
+            None => macos.join(bundle.file_stem().unwrap_or_default()),
+        };
         Ok(Self {
             bundle_id: string("CFBundleIdentifier"),
             name: string("CFBundleDisplayName").or_else(|| string("CFBundleName")),
             category: string("LSApplicationCategoryType").map(AppCategory::new),
+            executable,
             background_only: flag("LSBackgroundOnly") || flag("LSUIElement"),
         })
     }
@@ -115,6 +124,18 @@ mod tests {
         let category = info.category.expect("Chess declares a category");
         assert_eq!(category.as_str(), "public.app-category.board-games");
         assert!(category.is_game());
+    }
+
+    #[test]
+    fn executable_without_cf_bundle_executable_is_the_bundle_name() {
+        let bundle = std::env::temp_dir().join(format!("{}/Game.app", std::process::id()));
+        std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+        plist::Value::Dictionary(plist::Dictionary::new())
+            .to_file_xml(bundle.join("Contents/Info.plist"))
+            .unwrap();
+        let info = BundleInfo::read(&bundle);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        assert_eq!(info.unwrap().executable, bundle.join("Contents/MacOS/Game"));
     }
 
     #[test]
