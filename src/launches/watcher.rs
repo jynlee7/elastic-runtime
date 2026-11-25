@@ -144,15 +144,13 @@ fn update(
 
 /// The event for `pid` running `exe`, if it is the main executable of a foreground app.
 ///
-/// Helpers nested inside a bundle (`Game.app/Contents/Frameworks/Helper.app/...`) are skipped,
-/// so one launch is one event.
+/// Every other executable in the bundle is skipped, so one launch is one event: nested helper
+/// apps (`Game.app/Contents/Frameworks/Helper.app/...`) and siblings of the main executable
+/// in `Contents/MacOS`, such as a launcher's crash handler.
 fn launch(pid: libc::pid_t, exe: &Path, at: SystemTime) -> Option<LaunchEvent> {
     let path = enclosing_app(exe)?;
-    if exe.parent() != Some(&path.join("Contents/MacOS")) {
-        return None;
-    }
     let bundle = BundleInfo::read(&path).ok()?;
-    if bundle.background_only {
+    if exe != bundle.executable || bundle.background_only {
         return None;
     }
     let name = bundle
@@ -242,6 +240,19 @@ mod tests {
         let helper = "/System/Applications/Chess.app/Contents/Resources/sjeng.ChessEngine";
         let mut scans = Scans::new();
         assert_eq!(scans.at(0, &[(8, Some(helper))]), []);
+    }
+
+    #[test]
+    fn sibling_of_the_main_executable_is_not_reported() {
+        let photos = "/System/Applications/Photos.app/Contents/MacOS/Photos";
+        let relauncher = "/System/Applications/Photos.app/Contents/MacOS/PhotosRelauncher";
+        let mut scans = Scans::new();
+        assert_eq!(scans.at(0, &[(8, Some(relauncher))]), []);
+        let photos_launch = vec![(9, "com.apple.Photos".to_owned())];
+        assert_eq!(
+            scans.at(100, &[(8, Some(relauncher)), (9, Some(photos))]),
+            photos_launch
+        );
     }
 
     #[test]
