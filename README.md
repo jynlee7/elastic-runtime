@@ -3,3 +3,21 @@
 A Rust runtime for local AI models on Apple Silicon that treats memory as elastic. It streams weights and KV cache between RAM and SSD, and shrinks before a game launches instead of after the system starts swapping.
 
 Early work in progress. See [PLAN.md](PLAN.md) for stages and what "done" means for each.
+
+## Develop
+
+Requires macOS on Apple Silicon and the stable Rust toolchain (`rust-toolchain.toml` pins the channel and components).
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo run -- stats              # system memory and this process's footprint as JSON
+cargo run -- stats --watch 500  # one JSON line every 500 ms
+```
+
+The binary is a thin CLI over the `elastic` library. Shared memory readings live in `src/stats/`; unsafe FFI is confined to `src/stats/sys.rs`.
+
+To add a subcommand, create `src/cli/<name>.rs` with a `pub struct Args` (clap) and `pub fn run(Args)`, then add one line to the `subcommands!` list in `src/cli/mod.rs`.
+
+CI runs the three commands above on an arm64 macOS runner. Its memory differs from the target machine, so the tests check behavior, not absolute numbers.
