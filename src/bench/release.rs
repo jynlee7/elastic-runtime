@@ -416,13 +416,25 @@ pub fn run(config: &Config, mut on_trial: impl FnMut(&Trial)) -> io::Result<Repo
     })
 }
 
-/// Snapshots at each [`SETTLE`] point, measured from `released_at`.
-fn settle(released_at: Instant) -> io::Result<[Snapshot; 2]> {
-    let at = |delay: Duration| {
-        thread::sleep(delay.saturating_sub(released_at.elapsed()));
-        Snapshot::take()
+/// Runs the release `call` and times it, then takes a snapshot just after it returns and at
+/// each [`SETTLE`] point after it returns.
+///
+/// Returns what `call` kept, the call's duration in ns, the snapshot just after it, and the
+/// settled snapshots.
+fn release<T, S>(
+    call: impl FnOnce() -> io::Result<T>,
+    mut snapshot: impl FnMut() -> io::Result<S>,
+) -> io::Result<(T, u64, S, [S; 2])> {
+    let start = Instant::now();
+    let kept = call()?;
+    let returned = Instant::now();
+    let released = snapshot()?;
+    let mut at = |delay: Duration| {
+        thread::sleep(delay.saturating_sub(returned.elapsed()));
+        snapshot()
     };
-    Ok([at(SETTLE[0])?, at(SETTLE[1])?])
+    let settled = [at(SETTLE[0])?, at(SETTLE[1])?];
+    Ok((kept, nanos(returned - start), released, settled))
 }
 
 fn words_per_page(page_size: Bytes) -> usize {
@@ -472,26 +484,22 @@ fn anon_trial(
     });
     let filled = Snapshot::take()?;
 
-    let start = Instant::now();
-    let kept = match mechanism {
-        Mechanism::Control => Some(region),
-        Mechanism::Munmap => {
-            region.unmap()?;
-            None
-        }
-        Mechanism::Dontneed => region.advise(sys::MADV_DONTNEED).map(|()| Some(region))?,
-        Mechanism::Free => region.advise(sys::MADV_FREE).map(|()| Some(region))?,
-        Mechanism::FreeReusable => region
-            .advise(sys::MADV_FREE_REUSABLE)
-            .map(|()| Some(region))?,
-        Mechanism::Purgeable => region
-            .set_purgeable_state(sys::VM_PURGABLE_VOLATILE)
-            .map(|_| Some(region))?,
-        Mechanism::FileMunmap | Mechanism::FileDontneed => unreachable!("file mechanism"),
-    };
-    let release_ns = nanos(start.elapsed());
-    let released = Snapshot::take()?;
-    let settled = settle(start)?;
+    let (kept, release_ns, released, settled) = release(
+        || match mechanism {
+            Mechanism::Control => Ok(Some(region)),
+            Mechanism::Munmap => region.unmap().map(|()| None),
+            Mechanism::Dontneed => region.advise(sys::MADV_DONTNEED).map(|()| Some(region)),
+            Mechanism::Free => region.advise(sys::MADV_FREE).map(|()| Some(region)),
+            Mechanism::FreeReusable => region
+                .advise(sys::MADV_FREE_REUSABLE)
+                .map(|()| Some(region)),
+            Mechanism::Purgeable => region
+                .set_purgeable_state(sys::VM_PURGABLE_VOLATILE)
+                .map(|_| Some(region)),
+            Mechanism::FileMunmap | Mechanism::FileDontneed => unreachable!("file mechanism"),
+        },
+        Snapshot::take,
+    )?;
 
     let mut purged = None;
     let (reuse_ns, mut region) = match (mechanism, kept) {
@@ -621,18 +629,14 @@ fn file_trial_on(
     }
     let filled = Snapshot::take()?;
 
-    let start = Instant::now();
-    let kept = match mechanism {
-        Mechanism::FileMunmap => {
-            map.unmap()?;
-            None
-        }
-        Mechanism::FileDontneed => map.advise(sys::MADV_DONTNEED).map(|()| Some(map))?,
-        _ => unreachable!("anonymous mechanism"),
-    };
-    let release_ns = nanos(start.elapsed());
-    let released = Snapshot::take()?;
-    let settled = settle(start)?;
+    let (kept, release_ns, released, settled) = release(
+        || match mechanism {
+            Mechanism::FileMunmap => map.unmap().map(|()| None),
+            Mechanism::FileDontneed => map.advise(sys::MADV_DONTNEED).map(|()| Some(map)),
+            _ => unreachable!("anonymous mechanism"),
+        },
+        Snapshot::take,
+    )?;
 
     let (reuse_ns, map) = match kept {
         Some(map) => (None, map),
@@ -839,6 +843,27 @@ mod tests {
             released,
             settled: [released; 2],
             refaulted: released,
+        }
+    }
+
+    #[test]
+    fn settle_snapshots_wait_from_when_the_release_returns() {
+        let call = Duration::from_millis(150);
+        let (returned, ns, _, settled) = release(
+            || {
+                thread::sleep(call);
+                Ok(Instant::now())
+            },
+            || Ok(Instant::now()),
+        )
+        .unwrap();
+        assert!(ns >= nanos(call));
+        for (taken, delay) in settled.into_iter().zip(SETTLE) {
+            assert!(
+                taken - returned >= delay,
+                "{:?} < {delay:?}",
+                taken - returned
+            );
         }
     }
 
