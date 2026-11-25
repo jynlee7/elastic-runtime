@@ -33,7 +33,7 @@ Apple M3, 16 GB, macOS 26. The CI runner is arm64 macOS but has different memory
 ## Status
 
 - [x] 0. Scaffold
-- [ ] 1a. Pressure monitor
+- [x] 1a. Pressure monitor
 - [x] 1b. Release bench
 - [ ] 1c. Launch watcher
 - [ ] 2. Streaming loader (design via `architect` after 1b)
