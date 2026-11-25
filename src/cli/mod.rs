@@ -25,5 +25,6 @@ macro_rules! subcommands {
 }
 
 subcommands! {
+    Bench => bench,
     Stats => stats,
 }
