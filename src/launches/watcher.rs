@@ -1,9 +1,9 @@
-//! Poll the process list and report each new process that is the main executable of an app.
+//! Poll the process list and report each pid that starts running the main executable of an app.
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -29,7 +29,7 @@ pub struct Watcher {
 ///
 /// The first scan completes before this returns, so an app launched afterwards is seen.
 pub fn watch() -> io::Result<Watcher> {
-    let mut seen: HashSet<_> = sys::list_pids()?.into_iter().collect();
+    let mut seen = snapshot()?;
     let (tx, events) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let thread = thread::Builder::new()
@@ -77,21 +77,38 @@ impl Drop for Watcher {
     }
 }
 
-/// Report pids not in `seen`, then replace `seen` with the current list. `Err` means the
+/// Each running pid's executable path. A pid whose path can't be read (it exited, or isn't
+/// ours to inspect) is left out, so the next scan tries it again.
+type Snapshot = HashMap<libc::pid_t, PathBuf>;
+
+fn snapshot() -> io::Result<Snapshot> {
+    Ok(sys::list_pids()?
+        .into_iter()
+        .filter_map(|pid| Some((pid, sys::pid_path(pid).ok()?)))
+        .collect())
+}
+
+/// Report launches since `seen`, then replace it with the current snapshot. `Err` means the
 /// receiver is gone or the process list can't be read.
-fn scan(seen: &mut HashSet<libc::pid_t>, tx: &Sender<LaunchEvent>) -> Result<(), ()> {
-    let now = sys::list_pids().map_err(drop)?;
-    let at = SystemTime::now();
-    for &pid in now.iter().filter(|pid| !seen.contains(pid)) {
-        if let Some(event) = sys::pid_path(pid)
-            .ok()
-            .and_then(|exe| launch(pid, &exe, at))
-        {
-            tx.send(event).map_err(drop)?;
-        }
+fn scan(seen: &mut Snapshot, tx: &Sender<LaunchEvent>) -> Result<(), ()> {
+    let now = snapshot().map_err(drop)?;
+    for event in launches(seen, &now, SystemTime::now()) {
+        tx.send(event).map_err(drop)?;
     }
-    *seen = now.into_iter().collect();
+    *seen = now;
     Ok(())
+}
+
+/// Apps in `now` whose pid is new or runs a different executable than in `before`.
+///
+/// Comparing paths, not just pids, matters because launchd starts an app as `xpcproxy` and
+/// then execs the app's executable in the same pid about 40 ms later. A scan that lands in
+/// that window sees the pid before it is the app.
+fn launches(before: &Snapshot, now: &Snapshot, at: SystemTime) -> Vec<LaunchEvent> {
+    now.iter()
+        .filter(|&(pid, exe)| before.get(pid) != Some(exe))
+        .filter_map(|(&pid, exe)| launch(pid, exe, at))
+        .collect()
 }
 
 /// The event for `pid` running `exe`, if it is the main executable of a foreground app.
@@ -119,4 +136,60 @@ fn launch(pid: libc::pid_t, exe: &Path, at: SystemTime) -> Option<LaunchEvent> {
         is_game: classify(bundle.category.as_ref()),
         category: bundle.category,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHESS: &str = "/System/Applications/Chess.app/Contents/MacOS/Chess";
+    const CALCULATOR: &str = "/System/Applications/Calculator.app/Contents/MacOS/Calculator";
+
+    fn snap(entries: &[(libc::pid_t, &str)]) -> Snapshot {
+        entries
+            .iter()
+            .map(|&(pid, exe)| (pid, PathBuf::from(exe)))
+            .collect()
+    }
+
+    /// `(pid, bundle id)` of each launch from `before` to `now`.
+    fn reported(before: &Snapshot, now: &Snapshot) -> Vec<(libc::pid_t, String)> {
+        launches(before, now, SystemTime::now())
+            .into_iter()
+            .map(|e| (e.pid, e.bundle_id.unwrap_or_default()))
+            .collect()
+    }
+
+    #[test]
+    fn xpcproxy_exec_into_app_reports_once() {
+        let steps = [
+            snap(&[]),
+            snap(&[(7, "/usr/libexec/xpcproxy")]),
+            snap(&[(7, CHESS)]),
+            snap(&[(7, CHESS)]),
+        ];
+        let events: Vec<_> = steps
+            .windows(2)
+            .flat_map(|w| reported(&w[0], &w[1]))
+            .collect();
+        assert_eq!(events, [(7, "com.apple.Chess".to_owned())]);
+    }
+
+    #[test]
+    fn app_running_at_baseline_is_not_reported() {
+        let baseline = snap(&[(7, CHESS)]);
+        assert_eq!(reported(&baseline, &baseline.clone()), []);
+    }
+
+    #[test]
+    fn reused_pid_with_a_new_app_is_reported() {
+        let events = reported(&snap(&[(7, CALCULATOR)]), &snap(&[(7, CHESS)]));
+        assert_eq!(events, [(7, "com.apple.Chess".to_owned())]);
+    }
+
+    #[test]
+    fn helper_inside_a_bundle_is_not_reported() {
+        let helper = "/System/Applications/Chess.app/Contents/Resources/sjeng.ChessEngine";
+        assert_eq!(reported(&snap(&[]), &snap(&[(8, helper)])), []);
+    }
 }
