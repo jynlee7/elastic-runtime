@@ -13,11 +13,11 @@ Each stage ends in a check you can run, not a claim.
 | Stage | Done when |
 |---|---|
 | 0. Scaffold | `cargo run -- stats` prints system memory and this process's footprint, and a test checks the page counts against `vm_stat` within 5%. CI (fmt, clippy `-D warnings`, test) is green on an arm64 macOS runner. |
-| 1a. Pressure monitor | `elastic monitor` prints one JSON line per macOS memory-pressure transition. A test running `memory_pressure -S -l warn` sees a `warn` event within 2 s. |
+| 1a. Pressure monitor | `pressure::subscribe()` delivers one event per macOS memory-pressure transition. A root-run test that holds 64 MB sees a dispatched `warn` within 2 s of `memory_pressure -S -l warn`. The kernel only notifies processes above a footprint floor (observed between 8 and 16 MB, not yet confirmed in XNU source), so a bare `elastic monitor` prints only the starting level. The runtime itself, holding weights, is far above the floor. |
 | 1b. Release bench | `elastic bench release` measures, for each way of giving memory back (madvise variants, munmap, purgeable memory), how fast the process footprint and system free memory change, and how long refaulting from SSD takes. Numbers are committed and explained. |
 | 1c. Launch watcher | `elastic watch-launches` prints one JSON line per app launch with `is_game`. Launching a game-category app (e.g. Chess) prints `is_game: true`. |
 | 2. Streaming loader | Loads a model file larger than the memory budget and serves tensors under that budget. The design is picked with `architect` from the 1b numbers. |
-| 3. Elastic resizing | On a predicted game launch, the budget shrinks and footprint drops below a target before the game finishes loading. It grows back after the game quits. Measured end to end. |
+| 3. Elastic resizing | On a predicted game launch, the runtime shrinks so that a second process can allocate a target amount (e.g. 4 GiB) without swap growing, before the game finishes loading, and it grows back after the game quits. Measured end to end with two processes, including watcher latency. Footprint alone is not the measure: file-backed weights never count toward it (see docs/bench/release.md). |
 | 4. Learned prefetch | A small predictor beats LRU-only residency on hit rate for a recorded access trace. |
 | 5. Menu-bar app | A macOS menu-bar icon shows, within 1 s of a change, the runtime's memory budget, its current footprint, the pressure level and the last shrink or grow with its cause (e.g. "shrank for Chess"). The menu can pause and resume elastic resizing. It reads the runtime's state over a local socket rather than polling `elastic stats`. |
 
