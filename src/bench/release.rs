@@ -554,9 +554,8 @@ fn anon_trial(
 
 /// Writes `len` bytes of `seed`'s data with the buffer cache turned off, so the file's pages
 /// start out on SSD only.
-fn write_weights(path: &Path, len: usize, seed: u64) -> io::Result<()> {
-    let mut file = File::create(path)?;
-    sys::set_nocache(&file)?;
+fn write_weights(file: &mut File, len: usize, seed: u64) -> io::Result<()> {
+    sys::set_nocache(file)?;
     let mut chunk = Vec::with_capacity(CHUNK);
     for start in (0..len).step_by(CHUNK) {
         chunk.clear();
@@ -597,10 +596,27 @@ fn file_trial(
         "elastic-bench-{}-{seed:016x}.bin",
         std::process::id()
     ));
-    write_weights(&path, len, seed)?;
-    let result = file_trial_on(mechanism, repeat, len, page_size, seed, &path);
-    fs::remove_file(&path)?;
-    result
+    let weights = TempFile::create(path, |file| write_weights(file, len, seed))?;
+    file_trial_on(mechanism, repeat, len, page_size, seed, &weights.0)
+}
+
+/// A file the bench wrote, removed when dropped so a failed trial leaves nothing on disk.
+struct TempFile(PathBuf);
+
+impl TempFile {
+    /// Creates `path` and fills it with `write`, removing it again if `write` fails.
+    fn create(path: PathBuf, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<Self> {
+        let mut file = File::create(&path)?;
+        let temp = Self(path);
+        write(&mut file)?;
+        Ok(temp)
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 fn file_trial_on(
@@ -865,6 +881,23 @@ mod tests {
                 taken - returned
             );
         }
+    }
+
+    #[test]
+    fn weights_file_is_removed_when_writing_it_fails() {
+        let path =
+            std::env::temp_dir().join(format!("elastic-test-weights-{}.bin", std::process::id()));
+        let failed = TempFile::create(path.clone(), |file| {
+            file.write_all(&[1; 4096])?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(failed.is_err());
+        assert!(!path.exists());
+
+        let written = TempFile::create(path.clone(), |file| file.write_all(&[1; 4096])).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 4096);
+        drop(written);
+        assert!(!path.exists());
     }
 
     #[test]
