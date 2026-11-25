@@ -18,6 +18,13 @@ cargo run -- monitor            # one JSON line per memory-pressure event, start
 ```
 
 The binary is a thin CLI over the `elastic` library. Shared memory readings live in `src/stats/`; pressure events live in `src/pressure/`. Unsafe FFI is confined to `sys.rs` in each.
+cargo run -- watch-launches     # one JSON line per app launch, with `is_game`
+ELASTIC_E2E_LAUNCHES=1 cargo test --test launches  # launches and quits Chess; needs a GUI session
+```
+
+`is_game` comes from the app's `LSApplicationCategoryType` (`public.app-category.games` or any `*-games`). Many Steam and Windows-port games declare none and read `false`; `launches::classify` is where a user list of bundle ids or paths would go.
+
+The binary is a thin CLI over the `elastic` library. Shared memory readings live in `src/stats/` and the launch watcher in `src/launches/`; unsafe FFI is confined to the `sys.rs` in each.
 
 To add a subcommand, create `src/cli/<name>.rs` with a `pub struct Args` (clap) and `pub fn run(Args)`, then add one line to the `subcommands!` list in `src/cli/mod.rs`.
 

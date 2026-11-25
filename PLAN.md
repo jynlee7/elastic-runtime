@@ -36,7 +36,7 @@ Apple M3, 16 GB, macOS 26. The CI runner is arm64 macOS but has different memory
 - [x] 0. Scaffold
 - [x] 1a. Pressure monitor
 - [x] 1b. Release bench
-- [ ] 1c. Launch watcher
+- [x] 1c. Launch watcher
 - [ ] 2. Streaming loader (design via `architect` after 1b)
 - [ ] 3. Elastic resizing
 - [ ] 4. Learned prefetch
