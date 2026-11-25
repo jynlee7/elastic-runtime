@@ -1,0 +1,41 @@
+# Elastic local AI runtime: plan
+
+## Goal
+
+Run local models on a 16 GB Apple Silicon Mac without fighting the rest of the machine. The runtime treats memory as elastic. It streams model weights and KV cache between RAM and SSD, prefetches what it will need next, and gives memory back *before* a game or another heavy app needs it, then grows again when that app quits.
+
+Existing work (Slotstream, Edge0, oMLX, moe-offload) either assumes a fixed memory budget or reacts to pressure for one specific model. This project's angle: model-agnostic, predictive (shrink on app launch, not after the swap storm), and tuned for 16 GB.
+
+## Definition of done, per stage
+
+Each stage ends in a check you can run, not a claim.
+
+| Stage | Done when |
+|---|---|
+| 0. Scaffold | `cargo run -- stats` prints system memory and this process's footprint, and a test checks the page counts against `vm_stat` within 5%. CI (fmt, clippy `-D warnings`, test) is green on an arm64 macOS runner. |
+| 1a. Pressure monitor | `elastic monitor` prints one JSON line per macOS memory-pressure transition. A test running `memory_pressure -S -l warn` sees a `warn` event within 2 s. |
+| 1b. Release bench | `elastic bench release` measures, for each way of giving memory back (madvise variants, munmap, purgeable memory), how fast the process footprint and system free memory change, and how long refaulting from SSD takes. Numbers are committed and explained. |
+| 1c. Launch watcher | `elastic watch-launches` prints one JSON line per app launch with `is_game`. Launching a game-category app (e.g. Chess) prints `is_game: true`. |
+| 2. Streaming loader | Loads a model file larger than the memory budget and serves tensors under that budget. The design is picked with `architect` from the 1b numbers. |
+| 3. Elastic resizing | On a predicted game launch, the budget shrinks and footprint drops below a target before the game finishes loading. It grows back after the game quits. Measured end to end. |
+| 4. Learned prefetch | A small predictor beats LRU-only residency on hit rate for a recorded access trace. |
+
+## Hardware target
+
+Apple M3, 16 GB, macOS 26. The CI runner is arm64 macOS but has different memory, so absolute numbers come from the local machine and CI checks behavior only.
+
+## How work lands
+
+- One PR per unit, `type(scope): subject`, with Why / What changed / Tradeoffs / Verification sections.
+- Code is written by poteto-agents in their own worktrees under `.claude/worktrees/`, branched from `main`. Merge only after CI checks exist and pass.
+- Decisions are logged in `.audit/decisions.tsv`.
+
+## Status
+
+- [ ] 0. Scaffold
+- [ ] 1a. Pressure monitor
+- [ ] 1b. Release bench
+- [ ] 1c. Launch watcher
+- [ ] 2. Streaming loader (design via `architect` after 1b)
+- [ ] 3. Elastic resizing
+- [ ] 4. Learned prefetch

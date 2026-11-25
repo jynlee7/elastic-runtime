@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-11-25T21:48:53Z	frame	picked the graph's leader, the elastic local AI runtime, and named the repo elastic-runtime	it scored highest (40) on the idea graph and the user asked to start it	claude.ai/artifact/85FYkRBuRnE1KpFN1C86eH	open
+2026-11-25T21:48:53Z	frame	ordered the work so the riskiest unknown is measured first: how fast a process can really give memory back and refault it	if macOS can't free memory fast enough before a game loads, the predictive design changes	PLAN.md	stage 1b
+2026-11-25T21:48:53Z	frame	after the scaffold, split stage 1 into three parallel PRs: pressure monitor, release bench, launch watcher	each lives in its own module and subcommand, so the only overlap is one line of CLI wiring	PLAN.md	open
