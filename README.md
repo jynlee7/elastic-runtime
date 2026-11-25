@@ -14,10 +14,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run -- stats              # system memory and this process's footprint as JSON
 cargo run -- stats --watch 500  # one JSON line every 500 ms
+cargo run -- monitor            # one JSON line per memory-pressure event, starting with the current level
 ```
 
-The binary is a thin CLI over the `elastic` library. Shared memory readings live in `src/stats/`; unsafe FFI is confined to `src/stats/sys.rs`.
+The binary is a thin CLI over the `elastic` library. Shared memory readings live in `src/stats/`; pressure events live in `src/pressure/`. Unsafe FFI is confined to `sys.rs` in each.
 
 To add a subcommand, create `src/cli/<name>.rs` with a `pub struct Args` (clap) and `pub fn run(Args)`, then add one line to the `subcommands!` list in `src/cli/mod.rs`.
 
-CI runs the three commands above on an arm64 macOS runner. Its memory differs from the target machine, so the tests check behavior, not absolute numbers.
+The pressure end-to-end test (`tests/pressure_sim.rs`) needs root to simulate pressure, so it runs only with `ELASTIC_PRESSURE_SIM=1`: `sudo -E env "PATH=$PATH" ELASTIC_PRESSURE_SIM=1 cargo test --test pressure_sim`.
+
+CI runs the three commands above, then that test under sudo, on an arm64 macOS runner. Its memory differs from the target machine, so the tests check behavior, not absolute numbers.

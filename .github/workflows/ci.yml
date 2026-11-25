@@ -17,3 +17,6 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # Simulating memory pressure needs root. Build as the runner user first so sudo only runs the test.
+      - run: cargo test --test pressure_sim --no-run
+      - run: sudo -E env "PATH=$PATH" ELASTIC_PRESSURE_SIM=1 cargo test --test pressure_sim -- --nocapture
