@@ -11,6 +11,7 @@ use elastic::{
 use serde::Serialize;
 
 /// Print one JSON line per memory-pressure event, starting with the current level.
+/// The kernel does not notify processes this small, so only the first line prints; see `subscribe`.
 #[derive(clap::Args)]
 pub struct Args {}
 

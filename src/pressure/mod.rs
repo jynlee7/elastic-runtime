@@ -59,6 +59,10 @@ impl Iterator for Subscription {
 
 /// Starts listening. The first event is the level at subscribe time, so a consumer knows its
 /// starting state; later events are transitions reported by the kernel.
+///
+/// The kernel notifies only processes with a large enough footprint: on a macos-15 runner an
+/// 8 MB process got no transitions and a 16 MB one got all of them. A process with nothing to
+/// give back sees only the first event.
 pub fn subscribe() -> io::Result<Subscription> {
     let (tx, events) = mpsc::channel();
     let now = SystemMemory::read()?.pressure;
