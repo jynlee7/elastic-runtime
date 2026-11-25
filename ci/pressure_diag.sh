@@ -5,24 +5,26 @@ ts() { python3 -c 'import time; print(int(time.time()*1000))'; }
 out=$(mktemp -d)
 clang -Wall -O1 ci/pressure_probe.c -o "$out/probe"
 cargo build --quiet
+echo "== sysctls"; sysctl -a 2>/dev/null | grep -iE 'pressure|memorystatus' | cut -c1-120 | head -60
 "$out/probe" > "$out/probe.log" 2>&1 &
-probe=$!
-sudo "$out/probe" > "$out/probe_root.log" 2>&1 &
 target/debug/elastic monitor > "$out/monitor.log" 2>&1 &
-monitor=$!
 sleep 2
-sim() {
-  echo "$(ts) sim start: memory_pressure $*"
-  sudo memory_pressure "$@" 2>&1 | while IFS= read -r l; do echo "$(ts) mp| $l"; done
-  echo "$(ts) sim end: rc=${PIPESTATUS[0]}"
-  sleep 3
+trig() {
+  echo "$(ts) trigger $1 start"
+  sudo sysctl -w kern.memorypressure_manual_trigger=$(($1)) 2>&1 | sed "s/^/$(ts) sysctl| /"
+  echo "$(ts) trigger $1 end"
+  sleep "${2:-3}"
 }
-sim -S -l normal
-sim -S -l warn
-sim -S -l critical
-sim -S -l warn -s 2
-sim -S -l warn -s 15
-echo "== probe (runner user)"; cat "$out/probe.log"
-echo "== probe (root)"; cat "$out/probe_root.log"
+for v in 2 0x10002 0x20002 0x20004; do
+  trig $v 2
+  trig 1 1
+  trig $(( (v & 0xffff0000) | 1 )) 7
+done
+echo "$(ts) real start: memory_pressure -l warn"
+( timeout 150 memory_pressure -l warn > "$out/real.log" 2>&1; echo "$(ts) real end rc=$?" ) 
+sleep 10
+echo "$(ts) real after"
+tail -5 "$out/real.log"
+echo "== probe"; cat "$out/probe.log"
 echo "== elastic monitor"; cut -c1-60 "$out/monitor.log"
-kill $probe $monitor; sudo pkill -f "$out/probe"
+pkill -f "$out/probe"; pkill -f "elastic monitor"
