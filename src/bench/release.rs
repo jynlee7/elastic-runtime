@@ -597,25 +597,40 @@ fn file_trial(
         std::process::id()
     ));
     let weights = TempFile::create(path, |file| write_weights(file, len, seed))?;
-    file_trial_on(mechanism, repeat, len, page_size, seed, &weights.0)
+    let trial = file_trial_on(mechanism, repeat, len, page_size, seed, weights.path())?;
+    weights.remove()?;
+    Ok(trial)
 }
 
-/// A file the bench wrote, removed when dropped so a failed trial leaves nothing on disk.
-struct TempFile(PathBuf);
+/// A file the bench wrote. A successful trial removes it with [`TempFile::remove`], which
+/// reports a failed removal; on any error path, dropping it removes the file best-effort so a
+/// failed write or trial leaves nothing on disk behind the original error.
+struct TempFile(Option<PathBuf>);
 
 impl TempFile {
     /// Creates `path` and fills it with `write`, removing it again if `write` fails.
     fn create(path: PathBuf, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<Self> {
         let mut file = File::create(&path)?;
-        let temp = Self(path);
+        let temp = Self(Some(path));
         write(&mut file)?;
         Ok(temp)
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("not yet removed")
+    }
+
+    /// Removes the file, returning the error if it can't be removed.
+    fn remove(mut self) -> io::Result<()> {
+        fs::remove_file(self.0.take().expect("not yet removed"))
     }
 }
 
 impl Drop for TempFile {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -898,6 +913,15 @@ mod tests {
         assert_eq!(fs::metadata(&path).unwrap().len(), 4096);
         drop(written);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn removing_the_weights_file_reports_failure() {
+        let path =
+            std::env::temp_dir().join(format!("elastic-test-remove-{}.bin", std::process::id()));
+        let written = TempFile::create(path.clone(), |file| file.write_all(&[1; 16])).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(written.remove().is_err());
     }
 
     #[test]
