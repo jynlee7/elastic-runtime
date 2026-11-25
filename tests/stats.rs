@@ -2,57 +2,90 @@ use std::process::Command;
 
 use elastic::stats::{Bytes, PressureLevel, SystemMemory, self_footprint};
 
-/// Pages per counter in `vm_stat` output, keyed by its label.
-fn vm_stat(label: &str) -> u64 {
+/// One `vm_stat` run, as page counts keyed by label.
+fn vm_stat() -> Vec<(String, u64)> {
     let out = Command::new("vm_stat").output().expect("run vm_stat");
-    let text = String::from_utf8(out.stdout).unwrap();
-    let line = text
+    String::from_utf8(out.stdout)
+        .unwrap()
         .lines()
-        .find(|l| l.starts_with(label))
-        .unwrap_or_else(|| panic!("no {label:?} line in vm_stat"));
-    let (_, value) = line.split_once(':').unwrap();
-    value.trim().trim_end_matches('.').parse().unwrap()
+        .filter_map(|line| {
+            let (label, value) = line.split_once(':')?;
+            Some((
+                label.to_string(),
+                value.trim().trim_end_matches('.').parse().ok()?,
+            ))
+        })
+        .collect()
+}
+
+fn count(report: &[(String, u64)], label: &str) -> u64 {
+    report
+        .iter()
+        .find(|(l, _)| l == label)
+        .unwrap_or_else(|| panic!("no {label:?} line in vm_stat"))
+        .1
 }
 
 /// The counters move while we read them, and `vm_stat` is a separate process started in between.
 /// So we read `SystemMemory` before and after `vm_stat` and require its value to fall within the
 /// observed range, widened by 5% or 2048 pages (32 MiB at 16 KiB pages), whichever is larger.
 /// The slack covers small counters like free pages, where a few MiB of churn is a large fraction.
-fn assert_close(label: &str, before: u64, after: u64, reported: u64) {
+fn close(before: u64, after: u64, reported: u64) -> bool {
     let (lo, hi) = (before.min(after), before.max(after));
     let slack = (hi / 20).max(2048);
-    assert!(
-        reported + slack >= lo && reported <= hi + slack,
-        "{label}: vm_stat {reported}, ours {before}..{after}, slack {slack}"
-    );
+    reported + slack >= lo && reported <= hi + slack
 }
 
+fn counters(m: &SystemMemory) -> [u64; 7] {
+    [
+        m.free.0,
+        m.active.0,
+        m.inactive.0,
+        m.speculative.0,
+        m.wired.0,
+        m.compressor.0,
+        m.purgeable.0,
+    ]
+}
+
+const LABELS: [&str; 7] = [
+    "Pages free",
+    "Pages active",
+    "Pages inactive",
+    "Pages speculative",
+    "Pages wired down",
+    "Pages occupied by compressor",
+    "Pages purgeable",
+];
+
+/// Another process allocating or freeing hundreds of MiB can swing a counter past both reads
+/// within one attempt, so a mismatch is retried. A reader that is actually wrong fails every time.
 #[test]
 fn page_counts_match_vm_stat() {
-    let before = SystemMemory::read().unwrap();
-    let labels = [
-        ("Pages free", before.free.0),
-        ("Pages active", before.active.0),
-        ("Pages inactive", before.inactive.0),
-        ("Pages speculative", before.speculative.0),
-        ("Pages wired down", before.wired.0),
-        ("Pages occupied by compressor", before.compressor.0),
-        ("Pages purgeable", before.purgeable.0),
-    ];
-    let reported: Vec<u64> = labels.iter().map(|(l, _)| vm_stat(l)).collect();
-    let after = SystemMemory::read().unwrap();
-    let after = [
-        after.free.0,
-        after.active.0,
-        after.inactive.0,
-        after.speculative.0,
-        after.wired.0,
-        after.compressor.0,
-        after.purgeable.0,
-    ];
-    for (i, (label, b)) in labels.iter().enumerate() {
-        assert_close(label, *b, after[i], reported[i]);
+    let mut last = String::new();
+    for _ in 0..5 {
+        let before = counters(&SystemMemory::read().unwrap());
+        let report = vm_stat();
+        let after = counters(&SystemMemory::read().unwrap());
+        let bad: Vec<String> = LABELS
+            .iter()
+            .enumerate()
+            .filter(|&(i, label)| !close(before[i], after[i], count(&report, label)))
+            .map(|(i, label)| {
+                format!(
+                    "{label}: vm_stat {}, ours {}..{}",
+                    count(&report, label),
+                    before[i],
+                    after[i]
+                )
+            })
+            .collect();
+        if bad.is_empty() {
+            return;
+        }
+        last = bad.join("; ");
     }
+    panic!("no attempt matched vm_stat: {last}");
 }
 
 #[test]
