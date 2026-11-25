@@ -256,6 +256,27 @@ mod tests {
     }
 
     #[test]
+    fn executable_named_unlike_the_bundle_is_matched_by_cf_bundle_executable() {
+        let root = std::env::temp_dir().join(format!("elastic-runner-{}", std::process::id()));
+        let bundle = root.join("Game.app");
+        std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), "test.game".into());
+        info.insert("CFBundleExecutable".into(), "Runner".into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(bundle.join("Contents/Info.plist"))
+            .unwrap();
+        let runner = bundle.join("Contents/MacOS/Runner");
+        let named_like_bundle = bundle.join("Contents/MacOS/Game");
+        let mut scans = Scans::new();
+        let named = scans.at(0, &[(8, Some(named_like_bundle.to_str().unwrap()))]);
+        let main = scans.at(100, &[(9, Some(runner.to_str().unwrap()))]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(named, []);
+        assert_eq!(main, vec![(9, "test.game".to_owned())]);
+    }
+
+    #[test]
     fn unreadable_path_is_retried() {
         let mut scans = Scans::new();
         assert_eq!(scans.at(0, &[(7, None)]), []);
