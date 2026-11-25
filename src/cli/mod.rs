@@ -28,4 +28,5 @@ subcommands! {
     Bench => bench,
     Stats => stats,
     Monitor => monitor,
+    WatchLaunches => watch_launches,
 }
