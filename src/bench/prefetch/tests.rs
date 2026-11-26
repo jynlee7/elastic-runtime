@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use super::workload::{
-    Builder, EMBEDDING, EXPANSION, ModelTable, RERANKER, Sweeper, Trace, Workload, generate,
+    Builder, EMBEDDING, EXPANSION, ModelTable, RERANKER, Sweeper, Trace, Workload, generate, specs,
     working_set,
 };
 use super::*;
@@ -244,4 +244,35 @@ fn sweeps_from_counts_sweeps_starting_in_the_window() {
     );
     assert_eq!(trace.sweeps_from(4), 2, "a straddling sweep does not");
     assert_eq!(trace.sweeps_from(10), 0);
+}
+
+#[test]
+fn the_window_counts_the_sweeps_a_mixed_trace_was_built_with() {
+    let models = fixtures();
+    let (specs, bases) = specs(&models);
+    let [exp, rerank, embed] =
+        [EXPANSION, RERANKER, EMBEDDING].map(|k| Sweeper::new(&models[k], bases[k]));
+    let mut b = Builder::default();
+    // Four identical rounds of six sweeps, three of them head-less prompt ubatches. A quarter of
+    // the accesses ends exactly at the second round, so the window holds three rounds.
+    for _ in 0..4 {
+        b.prompt(&exp, 1500);
+        b.prompt(&rerank, 600);
+        b.prompt(&embed, 1);
+    }
+    assert_eq!(b.sweep_starts.len(), 24);
+    let working_set = working_set(&specs, &b.accesses);
+    let trace = Trace {
+        specs,
+        accesses: b.accesses,
+        sweep_starts: b.sweep_starts,
+        working_set,
+    };
+    assert_eq!(warmup(&trace), trace.accesses.len() / 4);
+    let scores = score(&trace, 50, || Box::new(Lru::without_prefetch()));
+    assert_eq!(scores.sweeps, 18);
+    assert_eq!(
+        scores.mb_per_sweep(scores.lru),
+        scores.lru.bytes_read as f64 / 1e6 / 18.0
+    );
 }

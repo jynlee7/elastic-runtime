@@ -244,7 +244,8 @@ fn block_of(name: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Workload {
     /// Requests on the expansion model: prompts of 20 to 1500 tokens, then 10 to 120 decoded.
     Chat,
@@ -254,6 +255,17 @@ pub enum Workload {
     Qmd,
     /// Embedding batches with a chat request every few.
     EmbedHeavy,
+}
+
+impl Workload {
+    pub fn name(self) -> &'static str {
+        match self {
+            Workload::Chat => "chat",
+            Workload::Rerank => "rerank",
+            Workload::Qmd => "qmd",
+            Workload::EmbedHeavy => "embed-heavy",
+        }
+    }
 }
 
 pub struct Trace {
@@ -376,7 +388,7 @@ pub fn generate(models: &[ModelTable; 3], workload: Workload, seed: u64) -> Trac
 }
 
 /// The models' tensors back to back in one id space, each model's pages after the last's.
-fn specs(models: &[ModelTable; 3]) -> (Vec<TensorSpec>, [u32; 3]) {
+pub(super) fn specs(models: &[ModelTable; 3]) -> (Vec<TensorSpec>, [u32; 3]) {
     let mut specs = Vec::new();
     let mut bases = [0; 3];
     let mut page_off = 0;

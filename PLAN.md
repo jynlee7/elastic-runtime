@@ -39,5 +39,5 @@ Apple M3, 16 GB, macOS 26. The CI runner is arm64 macOS but has different memory
 - [x] 1c. Launch watcher
 - [x] 2. Streaming loader ([design](docs/design/stage2-loader.md) chosen by arena; 5 PRs)
 - [ ] 3. Elastic resizing ([design](docs/design/stage3-elastic.md))
-- [ ] 4. Learned prefetch ([design](docs/design/stage4-prefetch.md): online reuse-interval eviction, scored on held-out generated traces)
+- [x] 4. Learned prefetch ([design](docs/design/stage4-prefetch.md): online reuse-interval eviction, scored on held-out generated traces)
 - [ ] 5. Menu-bar app (Swift `MenuBarExtra` vs a Rust tray crate, decided via `architect` once stage 3 exposes state)
