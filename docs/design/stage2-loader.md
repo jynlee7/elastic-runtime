@@ -8,19 +8,21 @@ The core idea is to map the file read-only, warm a tensor into the buffer cache 
 
 Four designs were written independently against the same brief (opus, fable, sonnet, haiku), then scored on six criteria by a fable cross-judge and by the parent session. This one (the opus candidate) is the base: both scorers ranked it first (25/30 from the judge), and it is the only one whose eviction actually returns memory to the system.
 
-The candidates' probes contradicted each other on the two facts the choice turned on, so a referee probe settled them before picking. It is [`probes/warm_evict.c`](probes/warm_evict.c). Each trial writes a fresh 1 GiB file with `F_NOCACHE`, requires `mincore` to read 0% resident, warms the file one way, tries one eviction, and reads residency and system free pages at 0 and 500 ms. It ran 2 interleaved rounds of every pair, on the M3 at `warn` pressure:
+The candidates' probes contradicted each other on the two facts the choice turned on, so a referee probe settled them before picking. It is [`probes/warm_evict.c`](probes/warm_evict.c). Each trial writes a fresh 1 GiB file with `F_NOCACHE`, requires `mincore` to read 0% resident, warms the file one way, tries one eviction, and reads residency and system free pages at 0 and 500 ms. Every warm path is timed through touching each page of the mapping, every call's result is checked, and a trial that does not start cold is rejected (none were). It ran 2 interleaved rounds of every pair, on the M3 at `warn` pressure:
 
 | warm path | GiB/s (6 trials) |
 |---|---|
-| page faults through the mapping | 0.45–0.54 |
-| 8 MiB buffered `pread`, then touch | 1.40–2.50 (5 of 6 at 2.0–2.5) |
-| `F_RDADVISE` per 8 MiB, then touch | 0.47–2.12, erratic |
+| page faults through the mapping | 0.33–0.53 |
+| 8 MiB buffered `pread`, then touch | 1.06–1.98 (median about 1.86) |
+| `F_RDADVISE` per 8 MiB, then touch | 0.30–2.47, erratic |
 
 | eviction on a warm `MAP_SHARED` mapping | `mincore` after | system free pages at 0 ms |
 |---|---|---|
-| `MADV_DONTNEED` | 100% | about 0 (−3 to +0 MiB) |
-| `munmap` | 100% (pages stay in the file cache) | about 0 (−3 to +0 MiB) |
-| `msync(MS_INVALIDATE)` | **0%** | **+1016 to +1024 MiB, 6 of 6** |
+| `MADV_DONTNEED` | 100% | about 0 (−6 to +0 MiB) |
+| `munmap` | 100% (pages stay in the file cache) | about 0 (−14 to +0 MiB) |
+| `msync(MS_INVALIDATE)` | **0%** | **+1005 to +1020 MiB, 6 of 6** |
+
+An earlier run of the same probe, before Greptile pointed out that its `pread` path did not time the touch, gave 1.40–2.50 GiB/s for `pread` alone and +1016 to +1024 MiB for `MS_INVALIDATE`.
 
 What the disagreements came from: the "`MS_INVALIDATE` does nothing" result used a `MAP_PRIVATE` mapping, and the "buffered `pread` is slow" result didn't reproduce. These numbers also overturn one stage 1b recommendation. `MADV_DONTNEED` on file pages warmed by `read` frees nothing visible, because those pages are already on the inactive queue.
 
@@ -104,7 +106,8 @@ pub struct Resize { pub charged_after: Bytes, pub still_pinned: Bytes, pub met_d
 // ledger: one owner, behind Shared.state
 struct Residency {
     budget: Bytes,
-    page_refs: Vec<u8>,          // per 16 KiB page of the file: resident tensors covering it
+    page_refs: Vec<u16>,         // per 16 KiB page of the file: resident tensors covering it.
+                                 // u16: at 32-byte alignment up to 512 tensors fit in one page.
     charged_pages: u64,          // count of page_refs != 0
     tensors: Vec<TensorState>,
     policy: Box<dyn ResidencyPolicy>,
@@ -115,7 +118,7 @@ enum TensorState { Cold, Warming, Resident { pins: u32 } }
 
 `ModelIndex` and the mapping never change after `open`. All mutable state, policy and trace sink included, lives in one `Residency` behind one `Mutex`, so the policy sees events in lock order. `pread` runs outside the lock with the tensor in `Warming`. `msync` runs inside it, at about 27 ms per GiB, about 12 ms for the largest Llama tensor.
 
-GGUF aligns tensors to 32 bytes, so neighboring tensors share boundary pages. `page_refs` counts the resident tensors on each page. Eviction invalidates only runs of pages whose count drops to 0, and the budget is charged in pages, so a shared page is charged once. For a 4.9 GB file the array is 300 KB.
+GGUF aligns tensors to 32 bytes, so neighboring tensors share boundary pages. `page_refs` counts the resident tensors on each page. Eviction invalidates only runs of pages whose count drops to 0, and the budget is charged in pages, so a shared page is charged once. For a 4.9 GB file the array is 600 KB.
 
 Callers get borrowed slices through a guard. The guard pins the tensor, and dropping it unpins it. Pinning protects the budget and throughput, not memory safety. The mapping lives as long as `&Loader`, and if a pinned page were ever invalidated by mistake, a read would refault it from the file, slowly, with the correct bytes. A bug can make the runtime slow but cannot make it read freed memory.
 
@@ -156,7 +159,7 @@ The format is **GGUF v3**. One file holds a tensor table with absolute offsets a
 
 ## 5. Stage 3 and Stage 4 seams
 
-**Stage 3** calls `set_budget(Budget, deadline) -> Resize`. Shrinking evicts unpinned tensors by policy until `charged <= budget`. Pinned tensors stay, and each one is evicted the moment its guard drops, because `Drop` checks `charged > budget`. New cold `get`s return `Pinned` instead of overshooting. `Resize` reports `still_pinned` and `met_deadline`, so the Stage 3 controller knows whether to cancel in-flight work. At 27 ms per GiB with pages free at 0 ms, a 4 GiB shrink should take about 110 ms (inferred from 1 GiB trials), well inside a game's load. Growing only raises the number. Stage 3's two-process test is exactly what `MS_INVALIDATE` enables: free pages rise at once, not whenever the kernel ages the inactive queue. Stage 3 adds a KV-cache owner beside `Loader`. An arbiter that splits one budget between the two comes then, not now.
+**Stage 3** calls `set_budget(Budget, deadline) -> Resize`. Shrinking evicts unpinned tensors by policy until `charged <= budget`. Pinned tensors stay, and each one is evicted the moment its guard drops, because `Drop` checks `charged > budget`. A tensor in `Warming` (its read is in flight outside the lock) is treated the same way. It is not invalidated mid-read, since the read would bring its pages back. It stays charged, and when its read completes the loader re-checks `charged > budget` and evicts it at once if it is unpinned. So after a shrink, `charged` exceeds the new budget only by pinned and warming bytes. `Resize::still_pinned` reports both. New cold `get`s return `Pinned` instead of overshooting. `Resize` reports `still_pinned` and `met_deadline`, so the Stage 3 controller knows whether to cancel in-flight work. At 27 ms per GiB with pages free at 0 ms, a 4 GiB shrink should take about 110 ms (inferred from 1 GiB trials), well inside a game's load. Growing only raises the number. Stage 3's two-process test is exactly what `MS_INVALIDATE` enables: free pages rise at once, not whenever the kernel ages the inactive queue. Stage 3 adds a KV-cache owner beside `Loader`. An arbiter that splits one budget between the two comes then, not now.
 
 **Stage 4** replaces the policy through this trait:
 
@@ -194,7 +197,7 @@ The run passes only if all of these hold:
 - The maximum sampled `mincore` in-core bytes are at most the budget plus 64 MiB of read-ahead slack.
 - The maximum `charged` is at most the budget.
 - Footprint grows by at most 64 MiB.
-- Throughput on bytes read from SSD is at least 1.5 GiB/s. The `pread` path measured 2.0 and faults measured at most 0.73.
+- Throughput on bytes read from SSD, timed through the touch, is at least 1.2 GiB/s. The `pread`-then-touch path measured 1.06–1.98 (median 1.86), and faults measured at most 0.53 here and 0.73 in 1b.
 - Major faults during guard reads are at most 1% of the pages touched.
 
 Three controls show the check can fail:
@@ -207,7 +210,7 @@ The stretch runs use the Llama 8B file at 1.5 GiB and the 19.9 GB Qwen file at 4
 
 ## 7. PR sequence
 
-1. **`bench(loader): measure warm and evict paths for file pages`.** This is the riskiest step, because the design rests on `MS_INVALIDATE`. The referee probe already reproduced it at `warn` pressure (6 of 6). This PR ports `probes/warm_evict.c` into `elastic bench warm` and adds a co-running anonymous hog. It measures free-page deltas and whether `pread`-warmed pages get stolen first. Check: committed numbers, with `MS_INVALIDATE` freeing at least 90% in at least 4 of 5 trials and `pread` warming at no less than 1.5 GiB/s. If this fails, fall back to `MADV_DONTNEED` with an inactive-queue budget, which is weaker, and record that decision.
+1. **`bench(loader): measure warm and evict paths for file pages`.** This is the riskiest step, because the design rests on `MS_INVALIDATE`. The referee probe already reproduced it at `warn` pressure (6 of 6). This PR ports `probes/warm_evict.c` into `elastic bench warm` and adds a co-running anonymous hog. It measures free-page deltas and whether `pread`-warmed pages get stolen first. Check: committed numbers, with `MS_INVALIDATE` freeing at least 90% in at least 4 of 5 trials and `pread`-then-touch warming at no less than 1.2 GiB/s. If this fails, fall back to `MADV_DONTNEED` with an inactive-queue budget, which is weaker, and record that decision.
 2. **`feat(gguf): parse GGUF v3 tensor index`.** Check: the real Llama file parses to 292 tensors with spans inside the file and no overlap. Truncated or unknown-type inputs return errors. The synthetic writer round-trips.
 3. **`feat(loader): page ledger, LRU policy and trace`.** This is pure code. Check: a seeded random sequence of get, drop, prefetch and set_budget operations keeps `charged <= budget`, never charges a shared page twice, and never evicts a pinned tensor. `simulate` replays a trace deterministically.
 4. **`feat(loader): mapped loader with guards and audit`.** This adds `sys.rs`, `Loader`, `TensorGuard` and `set_budget`. Check: a CI test on the 64 MiB synthetic file with a 16 MiB budget shows `mincore` at or below the budget at every get, hashes that match, and a shrink to 4 MiB that leaves `mincore` at or below 4 MiB once guards drop.
