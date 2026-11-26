@@ -1,0 +1,6262 @@
+{
+  "size": 1073741824,
+  "page_size": 16384,
+  "repeats": 5,
+  "hog": 4294967296,
+  "stopped_early": null,
+  "check": {
+    "invalidate_trials": 5,
+    "invalidate_freed_at_once": 2,
+    "invalidate_pass": false,
+    "pread_gib_per_s": {
+      "median": 1.2227268884473852,
+      "min": 0.6917408703669847,
+      "max": 2.2127422590713732
+    },
+    "pread_pass": true
+  },
+  "warm_summaries": [
+    {
+      "warm": "fault",
+      "trials": 20,
+      "warm_call_ms": {
+        "median": 0.0000625,
+        "min": 0.0,
+        "max": 0.000209
+      },
+      "touch_ms": {
+        "median": 3249.419375,
+        "min": 1923.309459,
+        "max": 6441.609
+      },
+      "gib_per_s": {
+        "median": 0.3079709409553656,
+        "min": 0.15524071303148665,
+        "max": 0.5199371188048517
+      },
+      "resident_before_touch": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "touch_major_faults_per_page": {
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "resident_after_touch": {
+        "median": 1.0,
+        "min": 0.927001953125,
+        "max": 1.0
+      },
+      "mincore_us": {
+        "median": 42460.875,
+        "min": 35669.292,
+        "max": 47639.291
+      }
+    },
+    {
+      "warm": "pread",
+      "trials": 20,
+      "warm_call_ms": {
+        "median": 702.28525,
+        "min": 333.63175,
+        "max": 1242.252542
+      },
+      "touch_ms": {
+        "median": 128.8723955,
+        "min": 86.2015,
+        "max": 315.772208
+      },
+      "gib_per_s": {
+        "median": 1.2227268884473852,
+        "min": 0.6917408703669847,
+        "max": 2.2127422590713732
+      },
+      "resident_before_touch": {
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "touch_major_faults_per_page": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "resident_after_touch": {
+        "median": 1.0,
+        "min": 0.98309326171875,
+        "max": 1.0
+      },
+      "mincore_us": {
+        "median": 42582.3335,
+        "min": 35503.792,
+        "max": 60615.208
+      }
+    },
+    {
+      "warm": "rdadvise",
+      "trials": 20,
+      "warm_call_ms": {
+        "median": 308.8819795,
+        "min": 300.075667,
+        "max": 508.985625
+      },
+      "touch_ms": {
+        "median": 2921.25525,
+        "min": 2113.243167,
+        "max": 5252.64775
+      },
+      "gib_per_s": {
+        "median": 0.30971661286275354,
+        "min": 0.17997340264148903,
+        "max": 0.4132141973112403
+      },
+      "resident_before_touch": {
+        "median": 0.6343994140625,
+        "min": 0.28192138671875,
+        "max": 0.9151458740234375
+      },
+      "touch_major_faults_per_page": {
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "resident_after_touch": {
+        "median": 1.0,
+        "min": 0.981353759765625,
+        "max": 1.0
+      },
+      "mincore_us": {
+        "median": 40569.292,
+        "min": 36150.334,
+        "max": 46020.0
+      }
+    }
+  ],
+  "evict_summaries": [
+    {
+      "evict": "none",
+      "warm": "fault",
+      "trials": 5,
+      "call_ms": {
+        "median": 0.000083,
+        "min": 0.000042,
+        "max": 0.000166
+      },
+      "resident": [
+        {
+          "median": 1.0,
+          "min": 0.923919677734375,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 0.91046142578125,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 0.91046142578125,
+          "max": 1.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": 0.140625,
+          "min": 0.0,
+          "max": 0.34375
+        },
+        {
+          "median": 0.0,
+          "min": -53.0,
+          "max": 22.796875
+        },
+        {
+          "median": -2.890625,
+          "min": -22.375,
+          "max": 22.796875
+        }
+      ],
+      "freed_at_once": 0
+    },
+    {
+      "evict": "none",
+      "warm": "pread",
+      "trials": 5,
+      "call_ms": {
+        "median": 0.00025,
+        "min": 0.000083,
+        "max": 0.001667
+      },
+      "resident": [
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": 0.09375,
+          "min": 0.015625,
+          "max": 0.28125
+        },
+        {
+          "median": -12.015625,
+          "min": -45.75,
+          "max": 20.203125
+        },
+        {
+          "median": -12.015625,
+          "min": -45.75,
+          "max": 49.234375
+        }
+      ],
+      "freed_at_once": 0
+    },
+    {
+      "evict": "none",
+      "warm": "rdadvise",
+      "trials": 5,
+      "call_ms": {
+        "median": 0.000167,
+        "min": 0.000083,
+        "max": 0.00025
+      },
+      "resident": [
+        {
+          "median": 1.0,
+          "min": 0.99951171875,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 0.99951171875,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 0.99951171875,
+          "max": 1.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": 0.125,
+          "min": 0.046875,
+          "max": 0.65625
+        },
+        {
+          "median": -7.6875,
+          "min": -42.53125,
+          "max": -0.46875
+        },
+        {
+          "median": -11.34375,
+          "min": -47.578125,
+          "max": 1.859375
+        }
+      ],
+      "freed_at_once": 0
+    },
+    {
+      "evict": "dontneed",
+      "warm": "fault",
+      "trials": 5,
+      "call_ms": {
+        "median": 24.594042,
+        "min": 19.038792,
+        "max": 36.121791
+      },
+      "resident": [
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": -4.453125,
+          "min": -12.28125,
+          "max": -0.890625
+        },
+        {
+          "median": -10.875,
+          "min": -18.484375,
+          "max": -1.0625
+        },
+        {
+          "median": -4.890625,
+          "min": -51.25,
+          "max": 5.296875
+        }
+      ],
+      "freed_at_once": 0
+    },
+    {
+      "evict": "dontneed",
+      "warm": "pread",
+      "trials": 5,
+      "call_ms": {
+        "median": 29.757875,
+        "min": 24.230792,
+        "max": 59.477958
+      },
+      "resident": [
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": 0.0,
+          "min": -16.78125,
+          "max": 14.84375
+        },
+        {
+          "median": -7.28125,
+          "min": -20.71875,
+          "max": 0.0
+        },
+        {
+          "median": -2.390625,
+          "min": -17.921875,
+          "max": 42.578125
+        }
+      ],
+      "freed_at_once": 0
+    },
+    {
+      "evict": "dontneed",
+      "warm": "rdadvise",
+      "trials": 5,
+      "call_ms": {
+        "median": 23.974042,
+        "min": 21.379583,
+        "max": 83.098875
+      },
+      "resident": [
+        {
+          "median": 0.999755859375,
+          "min": 0.912933349609375,
+          "max": 1.0
+        },
+        {
+          "median": 0.999755859375,
+          "min": 0.912933349609375,
+          "max": 1.0
+        },
+        {
+          "median": 0.999755859375,
+          "min": 0.8454132080078125,
+          "max": 1.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": -5.140625,
+          "min": -26.078125,
+          "max": 0.046875
+        },
+        {
+          "median": -6.640625,
+          "min": -26.796875,
+          "max": -0.734375
+        },
+        {
+          "median": -0.734375,
+          "min": -76.75,
+          "max": 12.296875
+        }
+      ],
+      "freed_at_once": 0
+    },
+    {
+      "evict": "munmap",
+      "warm": "fault",
+      "trials": 5,
+      "call_ms": {
+        "median": 9.836583,
+        "min": 9.1655,
+        "max": 21.870667
+      },
+      "resident": [
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": 0.8125,
+          "min": -1.34375,
+          "max": 1.375
+        },
+        {
+          "median": -8.140625,
+          "min": -15.703125,
+          "max": 14.21875
+        },
+        {
+          "median": -5.015625,
+          "min": -9.734375,
+          "max": 48.59375
+        }
+      ],
+      "freed_at_once": 0
+    },
+    {
+      "evict": "munmap",
+      "warm": "pread",
+      "trials": 5,
+      "call_ms": {
+        "median": 11.414125,
+        "min": 8.767667,
+        "max": 12.237583
+      },
+      "resident": [
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": 1.671875,
+          "min": -14.03125,
+          "max": 9.921875
+        },
+        {
+          "median": -0.40625,
+          "min": -21.59375,
+          "max": 9.953125
+        },
+        {
+          "median": 9.921875,
+          "min": -51.671875,
+          "max": 57.90625
+        }
+      ],
+      "freed_at_once": 0
+    },
+    {
+      "evict": "munmap",
+      "warm": "rdadvise",
+      "trials": 5,
+      "call_ms": {
+        "median": 10.747625,
+        "min": 9.75825,
+        "max": 14.45375
+      },
+      "resident": [
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        },
+        {
+          "median": 1.0,
+          "min": 1.0,
+          "max": 1.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": 0.0,
+          "min": -6.75,
+          "max": 15.25
+        },
+        {
+          "median": 4.171875,
+          "min": 0.0,
+          "max": 20.6875
+        },
+        {
+          "median": -14.546875,
+          "min": -55.03125,
+          "max": 0.46875
+        }
+      ],
+      "freed_at_once": 0
+    },
+    {
+      "evict": "ms-invalidate",
+      "warm": "fault",
+      "trials": 5,
+      "call_ms": {
+        "median": 103.756625,
+        "min": 95.656875,
+        "max": 137.18375
+      },
+      "resident": [
+        {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": 952.125,
+          "min": 698.125,
+          "max": 988.578125
+        },
+        {
+          "median": 945.328125,
+          "min": 614.046875,
+          "max": 989.359375
+        },
+        {
+          "median": 604.890625,
+          "min": 503.8125,
+          "max": 995.578125
+        }
+      ],
+      "freed_at_once": 3
+    },
+    {
+      "evict": "ms-invalidate",
+      "warm": "pread",
+      "trials": 5,
+      "call_ms": {
+        "median": 110.052875,
+        "min": 90.795,
+        "max": 260.18725
+      },
+      "resident": [
+        {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": 891.84375,
+          "min": 585.734375,
+          "max": 1020.84375
+        },
+        {
+          "median": 758.609375,
+          "min": 517.640625,
+          "max": 1001.0
+        },
+        {
+          "median": 625.890625,
+          "min": 124.6875,
+          "max": 969.390625
+        }
+      ],
+      "freed_at_once": 2
+    },
+    {
+      "evict": "ms-invalidate",
+      "warm": "rdadvise",
+      "trials": 5,
+      "call_ms": {
+        "median": 107.122125,
+        "min": 98.744541,
+        "max": 128.620833
+      },
+      "resident": [
+        {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        }
+      ],
+      "freed_mib": [
+        {
+          "median": 1008.234375,
+          "min": 925.03125,
+          "max": 1016.9375
+        },
+        {
+          "median": 975.25,
+          "min": 832.1875,
+          "max": 1015.5625
+        },
+        {
+          "median": 832.1875,
+          "min": 632.546875,
+          "max": 973.78125
+        }
+      ],
+      "freed_at_once": 5
+    }
+  ],
+  "rejected": [],
+  "trials": [
+    {
+      "warm": "fault",
+      "evict": "none",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 125,
+      "resident_before_touch": 0,
+      "touch_ns": 4158866834,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 60752,
+      "mincore_ns": 44044791,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3611,
+        "active": 177183,
+        "inactive": 168001,
+        "speculative": 8262,
+        "wired": 230016,
+        "compressor": 423430,
+        "purgeable": 0,
+        "swap": {
+          "used": 13719371776,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 42,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3611,
+            "active": 177183,
+            "inactive": 168001,
+            "speculative": 8262,
+            "wired": 230016,
+            "compressor": 423430,
+            "purgeable": 0,
+            "swap": {
+              "used": 13719371776,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 60550
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3611,
+            "active": 177183,
+            "inactive": 168001,
+            "speculative": 8262,
+            "wired": 230016,
+            "compressor": 423430,
+            "purgeable": 0,
+            "swap": {
+              "used": 13719371776,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 59668
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3603,
+            "active": 179480,
+            "inactive": 170402,
+            "speculative": 8628,
+            "wired": 227888,
+            "compressor": 420092,
+            "purgeable": 0,
+            "swap": {
+              "used": 13719371776,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 59668
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "dontneed",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 209,
+      "resident_before_touch": 0,
+      "touch_ns": 4983059708,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 42031250,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4243,
+        "active": 182988,
+        "inactive": 174711,
+        "speculative": 7704,
+        "wired": 239805,
+        "compressor": 401819,
+        "purgeable": 0,
+        "swap": {
+          "used": 13635485696,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 25115250,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4127,
+            "active": 174200,
+            "inactive": 185549,
+            "speculative": 7704,
+            "wired": 239813,
+            "compressor": 399906,
+            "purgeable": 0,
+            "swap": {
+              "used": 13635485696,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3547,
+            "active": 194712,
+            "inactive": 186199,
+            "speculative": 7775,
+            "wired": 235901,
+            "compressor": 382135,
+            "purgeable": 0,
+            "swap": {
+              "used": 13635485696,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 963,
+            "active": 171779,
+            "inactive": 165536,
+            "speculative": 5245,
+            "wired": 236896,
+            "compressor": 431270,
+            "purgeable": 0,
+            "swap": {
+              "used": 13635485696,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "munmap",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 84,
+      "resident_before_touch": 0,
+      "touch_ns": 3336987083,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 44287000,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 1256,
+        "active": 225628,
+        "inactive": 218842,
+        "speculative": 6272,
+        "wired": 233276,
+        "compressor": 324764,
+        "purgeable": 976,
+        "swap": {
+          "used": 13576765440,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 21870667,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1170,
+            "active": 224102,
+            "inactive": 217309,
+            "speculative": 6277,
+            "wired": 233243,
+            "compressor": 328410,
+            "purgeable": 976,
+            "swap": {
+              "used": 13576765440,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1824,
+            "active": 214143,
+            "inactive": 208953,
+            "speculative": 4709,
+            "wired": 233356,
+            "compressor": 346907,
+            "purgeable": 869,
+            "swap": {
+              "used": 13576765440,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4366,
+            "active": 239380,
+            "inactive": 229927,
+            "speculative": 8779,
+            "wired": 231594,
+            "compressor": 297232,
+            "purgeable": 517,
+            "swap": {
+              "used": 13576765440,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "ms-invalidate",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 42,
+      "resident_before_touch": 0,
+      "touch_ns": 3161851667,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 37497375,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4161,
+        "active": 186939,
+        "inactive": 183996,
+        "speculative": 2402,
+        "wired": 232873,
+        "compressor": 400912,
+        "purgeable": 0,
+        "swap": {
+          "used": 13559988224,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 103756625,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 65097,
+            "active": 160934,
+            "inactive": 162708,
+            "speculative": 2510,
+            "wired": 232787,
+            "compressor": 386848,
+            "purgeable": 453,
+            "swap": {
+              "used": 13559988224,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 64662,
+            "active": 174383,
+            "inactive": 171292,
+            "speculative": 2510,
+            "wired": 232787,
+            "compressor": 365972,
+            "purgeable": 453,
+            "swap": {
+              "used": 13559988224,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 37054,
+            "active": 236734,
+            "inactive": 233111,
+            "speculative": 2939,
+            "wired": 233258,
+            "compressor": 268097,
+            "purgeable": 469,
+            "swap": {
+              "used": 13559988224,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "none",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 742774167,
+      "resident_before_touch": 65536,
+      "touch_ns": 116231875,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 42018750,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 881,
+        "active": 200611,
+        "inactive": 194317,
+        "speculative": 5473,
+        "wired": 224544,
+        "compressor": 385198,
+        "purgeable": 3736,
+        "swap": {
+          "used": 13559988224,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 250,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 899,
+            "active": 200613,
+            "inactive": 194320,
+            "speculative": 5473,
+            "wired": 224544,
+            "compressor": 385211,
+            "purgeable": 3736,
+            "swap": {
+              "used": 13559988224,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2174,
+            "active": 186590,
+            "inactive": 180247,
+            "speculative": 5505,
+            "wired": 232397,
+            "compressor": 403137,
+            "purgeable": 0,
+            "swap": {
+              "used": 13559988224,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4032,
+            "active": 176958,
+            "inactive": 169686,
+            "speculative": 6783,
+            "wired": 234559,
+            "compressor": 419293,
+            "purgeable": 0,
+            "swap": {
+              "used": 13559988224,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "dontneed",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 699978167,
+      "resident_before_touch": 65536,
+      "touch_ns": 114718125,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 46133833,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 1370,
+        "active": 206937,
+        "inactive": 201526,
+        "speculative": 3575,
+        "wired": 226055,
+        "compressor": 370357,
+        "purgeable": 3432,
+        "swap": {
+          "used": 13559988224,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 40673750,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2320,
+            "active": 197998,
+            "inactive": 195244,
+            "speculative": 3575,
+            "wired": 231975,
+            "compressor": 378558,
+            "purgeable": 8,
+            "swap": {
+              "used": 13559988224,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 904,
+            "active": 187978,
+            "inactive": 183782,
+            "speculative": 3573,
+            "wired": 235445,
+            "compressor": 399254,
+            "purgeable": 0,
+            "swap": {
+              "used": 13559988224,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4095,
+            "active": 169015,
+            "inactive": 164443,
+            "speculative": 3950,
+            "wired": 235442,
+            "compressor": 434047,
+            "purgeable": 0,
+            "swap": {
+              "used": 13551599616,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "munmap",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 704592333,
+      "resident_before_touch": 65536,
+      "touch_ns": 116424041,
+      "touch_faults": {
+        "minor": 65537,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 37938084,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4194,
+        "active": 236945,
+        "inactive": 232003,
+        "speculative": 4191,
+        "wired": 231954,
+        "compressor": 301895,
+        "purgeable": 24,
+        "swap": {
+          "used": 13543211008,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 9524875,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4301,
+            "active": 237253,
+            "inactive": 232254,
+            "speculative": 4216,
+            "wired": 231926,
+            "compressor": 301141,
+            "purgeable": 24,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2812,
+            "active": 238647,
+            "inactive": 233789,
+            "speculative": 4283,
+            "wired": 234964,
+            "compressor": 295264,
+            "purgeable": 1041,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 887,
+            "active": 210084,
+            "inactive": 204974,
+            "speculative": 4319,
+            "wired": 233304,
+            "compressor": 357563,
+            "purgeable": 167,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "ms-invalidate",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 530622584,
+      "resident_before_touch": 65536,
+      "touch_ns": 126265208,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 42150959,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4016,
+        "active": 239613,
+        "inactive": 233844,
+        "speculative": 5005,
+        "wired": 235269,
+        "compressor": 293433,
+        "purgeable": 0,
+        "swap": {
+          "used": 13543211008,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 113391750,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 67308,
+            "active": 210978,
+            "inactive": 205205,
+            "speculative": 5010,
+            "wired": 235336,
+            "compressor": 287031,
+            "purgeable": 0,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 66639,
+            "active": 211665,
+            "inactive": 205882,
+            "speculative": 5017,
+            "wired": 235362,
+            "compressor": 286363,
+            "purgeable": 0,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 56386,
+            "active": 229852,
+            "inactive": 223529,
+            "speculative": 5289,
+            "wired": 233510,
+            "compressor": 262515,
+            "purgeable": 1697,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "none",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 303280834,
+      "resident_before_touch": 45142,
+      "touch_ns": 2336397125,
+      "touch_faults": {
+        "minor": 3,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 39411000,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3792,
+        "active": 260028,
+        "inactive": 258465,
+        "speculative": 837,
+        "wired": 228643,
+        "compressor": 259071,
+        "purgeable": 2483,
+        "swap": {
+          "used": 13543211008,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 166,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3803,
+            "active": 260023,
+            "inactive": 258460,
+            "speculative": 837,
+            "wired": 228643,
+            "compressor": 259070,
+            "purgeable": 2483,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3300,
+            "active": 260017,
+            "inactive": 258407,
+            "speculative": 878,
+            "wired": 229730,
+            "compressor": 258625,
+            "purgeable": 2936,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3911,
+            "active": 258546,
+            "inactive": 256743,
+            "speculative": 1008,
+            "wired": 228570,
+            "compressor": 262377,
+            "purgeable": 2554,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "dontneed",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 300075667,
+      "resident_before_touch": 41281,
+      "touch_ns": 2943841875,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 64996,
+      "mincore_ns": 40447584,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 5816,
+        "active": 223530,
+        "inactive": 221127,
+        "speculative": 1355,
+        "wired": 228871,
+        "compressor": 330578,
+        "purgeable": 0,
+        "swap": {
+          "used": 13543211008,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 23711166,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 5417,
+            "active": 202308,
+            "inactive": 246155,
+            "speculative": 1355,
+            "wired": 228887,
+            "compressor": 326988,
+            "purgeable": 0,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 64996
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4314,
+            "active": 219935,
+            "inactive": 245514,
+            "speculative": 1355,
+            "wired": 230039,
+            "compressor": 310122,
+            "purgeable": 2330,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 64996
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 904,
+            "active": 226915,
+            "inactive": 223695,
+            "speculative": 2742,
+            "wired": 241298,
+            "compressor": 315338,
+            "purgeable": 6,
+            "swap": {
+              "used": 13543211008,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 64996
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "munmap",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 302334833,
+      "resident_before_touch": 50394,
+      "touch_ns": 3176050417,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 40977375,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4107,
+        "active": 245848,
+        "inactive": 244312,
+        "speculative": 727,
+        "wired": 238379,
+        "compressor": 278027,
+        "purgeable": 1554,
+        "swap": {
+          "used": 13518045184,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 9758250,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4107,
+            "active": 245848,
+            "inactive": 244312,
+            "speculative": 727,
+            "wired": 238379,
+            "compressor": 278027,
+            "purgeable": 1554,
+            "swap": {
+              "used": 13518045184,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4107,
+            "active": 245848,
+            "inactive": 244312,
+            "speculative": 727,
+            "wired": 238379,
+            "compressor": 278027,
+            "purgeable": 1554,
+            "swap": {
+              "used": 13518045184,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3094,
+            "active": 248720,
+            "inactive": 244035,
+            "speculative": 4120,
+            "wired": 231188,
+            "compressor": 279975,
+            "purgeable": 2562,
+            "swap": {
+              "used": 13518045184,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "ms-invalidate",
+      "repeat": 0,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 302145625,
+      "resident_before_touch": 42250,
+      "touch_ns": 4412494750,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 44952750,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3221,
+        "active": 164570,
+        "inactive": 161610,
+        "speculative": 2428,
+        "wired": 235866,
+        "compressor": 443396,
+        "purgeable": 0,
+        "swap": {
+          "used": 13509656576,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 128620833,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 62423,
+            "active": 143193,
+            "inactive": 140454,
+            "speculative": 2432,
+            "wired": 235905,
+            "compressor": 427112,
+            "purgeable": 834,
+            "swap": {
+              "used": 13509656576,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 56481,
+            "active": 153985,
+            "inactive": 151098,
+            "speculative": 2445,
+            "wired": 235897,
+            "compressor": 410866,
+            "purgeable": 381,
+            "swap": {
+              "used": 13509656576,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 56481,
+            "active": 153985,
+            "inactive": 151098,
+            "speculative": 2445,
+            "wired": 235897,
+            "compressor": 410866,
+            "purgeable": 381,
+            "swap": {
+              "used": 13509656576,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "none",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 41,
+      "resident_before_touch": 0,
+      "touch_ns": 2790628292,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 42463625,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4868,
+        "active": 196755,
+        "inactive": 194962,
+        "speculative": 1114,
+        "wired": 235864,
+        "compressor": 377552,
+        "purgeable": 1699,
+        "swap": {
+          "used": 13492879360,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 166,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4876,
+            "active": 196761,
+            "inactive": 194967,
+            "speculative": 1114,
+            "wired": 235864,
+            "compressor": 377544,
+            "purgeable": 1699,
+            "swap": {
+              "used": 13492879360,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3681,
+            "active": 207467,
+            "inactive": 205601,
+            "speculative": 1162,
+            "wired": 235874,
+            "compressor": 357276,
+            "purgeable": 1699,
+            "swap": {
+              "used": 13492879360,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4259,
+            "active": 248547,
+            "inactive": 246737,
+            "speculative": 1071,
+            "wired": 228415,
+            "compressor": 282200,
+            "purgeable": 3833,
+            "swap": {
+              "used": 13492879360,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "dontneed",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 41,
+      "resident_before_touch": 0,
+      "touch_ns": 5086378167,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 42162042,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4477,
+        "active": 263273,
+        "inactive": 260608,
+        "speculative": 2217,
+        "wired": 236058,
+        "compressor": 244425,
+        "purgeable": 0,
+        "swap": {
+          "used": 14122352640,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 23000459,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4116,
+            "active": 245098,
+            "inactive": 282217,
+            "speculative": 2233,
+            "wired": 236702,
+            "compressor": 240478,
+            "purgeable": 0,
+            "swap": {
+              "used": 14122352640,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4409,
+            "active": 260399,
+            "inactive": 280007,
+            "speculative": 1695,
+            "wired": 237192,
+            "compressor": 227111,
+            "purgeable": 0,
+            "swap": {
+              "used": 14122352640,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4816,
+            "active": 268024,
+            "inactive": 276961,
+            "speculative": 1732,
+            "wired": 233481,
+            "compressor": 226141,
+            "purgeable": 2,
+            "swap": {
+              "used": 14122352640,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "munmap",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 83,
+      "resident_before_touch": 0,
+      "touch_ns": 2484554667,
+      "touch_faults": {
+        "minor": 0,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 40871292,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4269,
+        "active": 284725,
+        "inactive": 282213,
+        "speculative": 1705,
+        "wired": 231766,
+        "compressor": 206429,
+        "purgeable": 2560,
+        "swap": {
+          "used": 14113964032,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 9165500,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4313,
+            "active": 284727,
+            "inactive": 282218,
+            "speculative": 1703,
+            "wired": 231733,
+            "compressor": 206428,
+            "purgeable": 2560,
+            "swap": {
+              "used": 14113964032,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3264,
+            "active": 285941,
+            "inactive": 279080,
+            "speculative": 6053,
+            "wired": 232020,
+            "compressor": 204695,
+            "purgeable": 1920,
+            "swap": {
+              "used": 14105575424,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4006,
+            "active": 251827,
+            "inactive": 241548,
+            "speculative": 9608,
+            "wired": 235813,
+            "compressor": 267758,
+            "purgeable": 0,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "ms-invalidate",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 42,
+      "resident_before_touch": 0,
+      "touch_ns": 2063160833,
+      "touch_faults": {
+        "minor": 0,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 37636958,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4385,
+        "active": 280829,
+        "inactive": 279021,
+        "speculative": 1213,
+        "wired": 231932,
+        "compressor": 213397,
+        "purgeable": 2521,
+        "swap": {
+          "used": 14097186816,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 95656875,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 67654,
+            "active": 219819,
+            "inactive": 278385,
+            "speculative": 1256,
+            "wired": 233074,
+            "compressor": 211241,
+            "purgeable": 2068,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 67704,
+            "active": 220855,
+            "inactive": 278386,
+            "speculative": 1258,
+            "wired": 232020,
+            "compressor": 211232,
+            "purgeable": 2068,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 68102,
+            "active": 221146,
+            "inactive": 278324,
+            "speculative": 1262,
+            "wired": 231582,
+            "compressor": 211107,
+            "purgeable": 1684,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "none",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 333631750,
+      "resident_before_touch": 65536,
+      "touch_ns": 118296167,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 44747667,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4378,
+        "active": 283406,
+        "inactive": 281197,
+        "speculative": 779,
+        "wired": 230582,
+        "compressor": 210991,
+        "purgeable": 1953,
+        "swap": {
+          "used": 14097186816,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 83,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4379,
+            "active": 283406,
+            "inactive": 281197,
+            "speculative": 779,
+            "wired": 230582,
+            "compressor": 210991,
+            "purgeable": 1953,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3200,
+            "active": 283304,
+            "inactive": 281461,
+            "speculative": 788,
+            "wired": 230591,
+            "compressor": 210575,
+            "purgeable": 1961,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3385,
+            "active": 263065,
+            "inactive": 261315,
+            "speculative": 841,
+            "wired": 234855,
+            "compressor": 247665,
+            "purgeable": 477,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "dontneed",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 362266834,
+      "resident_before_touch": 65536,
+      "touch_ns": 127786083,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 50325416,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4085,
+        "active": 285520,
+        "inactive": 283041,
+        "speculative": 850,
+        "wired": 228660,
+        "compressor": 209162,
+        "purgeable": 2645,
+        "swap": {
+          "used": 14097186816,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 24230792,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4085,
+            "active": 285520,
+            "inactive": 283041,
+            "speculative": 850,
+            "wired": 228660,
+            "compressor": 209162,
+            "purgeable": 2645,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4085,
+            "active": 285520,
+            "inactive": 283041,
+            "speculative": 850,
+            "wired": 228660,
+            "compressor": 209162,
+            "purgeable": 2645,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4147,
+            "active": 282390,
+            "inactive": 281007,
+            "speculative": 929,
+            "wired": 232476,
+            "compressor": 210134,
+            "purgeable": 58,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "munmap",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 445433834,
+      "resident_before_touch": 65536,
+      "touch_ns": 130872875,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 60615208,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 1010,
+        "active": 271058,
+        "inactive": 268302,
+        "speculative": 1777,
+        "wired": 231426,
+        "compressor": 237220,
+        "purgeable": 435,
+        "swap": {
+          "used": 14097186816,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 11993542,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1022,
+            "active": 269696,
+            "inactive": 267156,
+            "speculative": 1777,
+            "wired": 231487,
+            "compressor": 239369,
+            "purgeable": 100,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1647,
+            "active": 258798,
+            "inactive": 256227,
+            "speculative": 1794,
+            "wired": 231509,
+            "compressor": 259754,
+            "purgeable": 0,
+            "swap": {
+              "used": 14097186816,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4716,
+            "active": 281047,
+            "inactive": 278409,
+            "speculative": 1785,
+            "wired": 232112,
+            "compressor": 213084,
+            "purgeable": 0,
+            "swap": {
+              "used": 14088798208,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "ms-invalidate",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 892839917,
+      "resident_before_touch": 65536,
+      "touch_ns": 86201500,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 41999542,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3971,
+        "active": 242134,
+        "inactive": 240239,
+        "speculative": 1125,
+        "wired": 235508,
+        "compressor": 288261,
+        "purgeable": 344,
+        "swap": {
+          "used": 14088798208,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 110052875,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 69305,
+            "active": 218322,
+            "inactive": 216417,
+            "speculative": 1126,
+            "wired": 233595,
+            "compressor": 272475,
+            "purgeable": 344,
+            "swap": {
+              "used": 14088798208,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 68035,
+            "active": 227619,
+            "inactive": 225674,
+            "speculative": 1126,
+            "wired": 233612,
+            "compressor": 254851,
+            "purgeable": 1780,
+            "swap": {
+              "used": 14088798208,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 66012,
+            "active": 248696,
+            "inactive": 246918,
+            "speculative": 1167,
+            "wired": 229432,
+            "compressor": 218940,
+            "purgeable": 4447,
+            "swap": {
+              "used": 14088798208,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "none",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 313210208,
+      "resident_before_touch": 49777,
+      "touch_ns": 2523757459,
+      "touch_faults": {
+        "minor": 0,
+        "major": 65536
+      },
+      "resident_after_touch": 65504,
+      "mincore_ns": 43490625,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3834,
+        "active": 282154,
+        "inactive": 280130,
+        "speculative": 1483,
+        "wired": 235246,
+        "compressor": 208511,
+        "purgeable": 470,
+        "swap": {
+          "used": 14080409600,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 250,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3837,
+            "active": 282157,
+            "inactive": 280132,
+            "speculative": 1483,
+            "wired": 235246,
+            "compressor": 208509,
+            "purgeable": 470,
+            "swap": {
+              "used": 14080409600,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65504
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3798,
+            "active": 281551,
+            "inactive": 279252,
+            "speculative": 1486,
+            "wired": 235257,
+            "compressor": 209548,
+            "purgeable": 0,
+            "swap": {
+              "used": 14080409600,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65504
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3798,
+            "active": 281551,
+            "inactive": 279252,
+            "speculative": 1486,
+            "wired": 235257,
+            "compressor": 209548,
+            "purgeable": 0,
+            "swap": {
+              "used": 14072020992,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65504
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "dontneed",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 315434542,
+      "resident_before_touch": 59975,
+      "touch_ns": 2777702083,
+      "touch_faults": {
+        "minor": 3,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 37214041,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3958,
+        "active": 279569,
+        "inactive": 278670,
+        "speculative": 405,
+        "wired": 233038,
+        "compressor": 215663,
+        "purgeable": 3096,
+        "swap": {
+          "used": 14046855168,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 21379583,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3961,
+            "active": 214176,
+            "inactive": 344250,
+            "speculative": 404,
+            "wired": 233044,
+            "compressor": 215627,
+            "purgeable": 3098,
+            "swap": {
+              "used": 14046855168,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3730,
+            "active": 252011,
+            "inactive": 306960,
+            "speculative": 419,
+            "wired": 234140,
+            "compressor": 214346,
+            "purgeable": 2603,
+            "swap": {
+              "used": 14046855168,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4745,
+            "active": 275831,
+            "inactive": 274816,
+            "speculative": 670,
+            "wired": 236145,
+            "compressor": 218794,
+            "purgeable": 1764,
+            "swap": {
+              "used": 14046855168,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "munmap",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 315070916,
+      "resident_before_touch": 54292,
+      "touch_ns": 2898668625,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 46020000,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 968,
+        "active": 232502,
+        "inactive": 230349,
+        "speculative": 1623,
+        "wired": 228097,
+        "compressor": 316360,
+        "purgeable": 4701,
+        "swap": {
+          "used": 14030077952,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 14453750,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1857,
+            "active": 230945,
+            "inactive": 228787,
+            "speculative": 1645,
+            "wired": 228064,
+            "compressor": 319273,
+            "purgeable": 4677,
+            "swap": {
+              "used": 14030077952,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2292,
+            "active": 222858,
+            "inactive": 220125,
+            "speculative": 2195,
+            "wired": 228027,
+            "compressor": 334865,
+            "purgeable": 4677,
+            "swap": {
+              "used": 14021689344,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 998,
+            "active": 222100,
+            "inactive": 215382,
+            "speculative": 5672,
+            "wired": 234675,
+            "compressor": 331520,
+            "purgeable": 48,
+            "swap": {
+              "used": 13988134912,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "ms-invalidate",
+      "repeat": 1,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 310954750,
+      "resident_before_touch": 38229,
+      "touch_ns": 2455951833,
+      "touch_faults": {
+        "minor": 5,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 39335125,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3956,
+        "active": 271170,
+        "inactive": 270102,
+        "speculative": 222,
+        "wired": 231185,
+        "compressor": 234677,
+        "purgeable": 3496,
+        "swap": {
+          "used": 13937803264,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 98744541,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 68483,
+            "active": 222376,
+            "inactive": 254370,
+            "speculative": 226,
+            "wired": 231218,
+            "compressor": 234495,
+            "purgeable": 3496,
+            "swap": {
+              "used": 13937803264,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 68952,
+            "active": 222707,
+            "inactive": 254088,
+            "speculative": 231,
+            "wired": 231274,
+            "compressor": 234334,
+            "purgeable": 2986,
+            "swap": {
+              "used": 13937803264,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 66278,
+            "active": 226304,
+            "inactive": 254086,
+            "speculative": 244,
+            "wired": 230813,
+            "compressor": 233499,
+            "purgeable": 3421,
+            "swap": {
+              "used": 13937803264,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "none",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 166,
+      "resident_before_touch": 0,
+      "touch_ns": 6441609000,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 45817125,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3872,
+        "active": 170615,
+        "inactive": 166971,
+        "speculative": 2976,
+        "wired": 238141,
+        "compressor": 428280,
+        "purgeable": 0,
+        "swap": {
+          "used": 13904248832,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 84,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3894,
+            "active": 170609,
+            "inactive": 166962,
+            "speculative": 2977,
+            "wired": 238141,
+            "compressor": 428289,
+            "purgeable": 0,
+            "swap": {
+              "used": 13904248832,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3909,
+            "active": 178297,
+            "inactive": 174005,
+            "speculative": 3793,
+            "wired": 238200,
+            "compressor": 413145,
+            "purgeable": 0,
+            "swap": {
+              "used": 13904248832,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3687,
+            "active": 208983,
+            "inactive": 201753,
+            "speculative": 6533,
+            "wired": 233660,
+            "compressor": 356831,
+            "purgeable": 0,
+            "swap": {
+              "used": 13904248832,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "dontneed",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 167,
+      "resident_before_touch": 0,
+      "touch_ns": 4362406833,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 45221208,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3924,
+        "active": 252658,
+        "inactive": 249709,
+        "speculative": 2208,
+        "wired": 236791,
+        "compressor": 266163,
+        "purgeable": 860,
+        "swap": {
+          "used": 13853917184,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 36121791,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3639,
+            "active": 237224,
+            "inactive": 268163,
+            "speculative": 2207,
+            "wired": 236791,
+            "compressor": 263215,
+            "purgeable": 1313,
+            "swap": {
+              "used": 13853917184,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3449,
+            "active": 253730,
+            "inactive": 251109,
+            "speculative": 2076,
+            "wired": 238299,
+            "compressor": 262257,
+            "purgeable": 860,
+            "swap": {
+              "used": 13853917184,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 895,
+            "active": 227354,
+            "inactive": 224596,
+            "speculative": 2086,
+            "wired": 237545,
+            "compressor": 318538,
+            "purgeable": 0,
+            "swap": {
+              "used": 13853917184,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "munmap",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 84,
+      "resident_before_touch": 0,
+      "touch_ns": 2382365750,
+      "touch_faults": {
+        "minor": 0,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 41191208,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4187,
+        "active": 263156,
+        "inactive": 259400,
+        "speculative": 2935,
+        "wired": 232342,
+        "compressor": 249308,
+        "purgeable": 2650,
+        "swap": {
+          "used": 13845528576,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 10087541,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4239,
+            "active": 263171,
+            "inactive": 259415,
+            "speculative": 2935,
+            "wired": 232309,
+            "compressor": 249296,
+            "purgeable": 2650,
+            "swap": {
+              "used": 13845528576,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3523,
+            "active": 263553,
+            "inactive": 259695,
+            "speculative": 3020,
+            "wired": 232303,
+            "compressor": 249313,
+            "purgeable": 2650,
+            "swap": {
+              "used": 13845528576,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3866,
+            "active": 251486,
+            "inactive": 244114,
+            "speculative": 6671,
+            "wired": 235078,
+            "compressor": 269955,
+            "purgeable": 2,
+            "swap": {
+              "used": 13845528576,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "ms-invalidate",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 167,
+      "resident_before_touch": 0,
+      "touch_ns": 3464894333,
+      "touch_faults": {
+        "minor": 0,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 47639291,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4048,
+        "active": 256831,
+        "inactive": 254679,
+        "speculative": 1036,
+        "wired": 235101,
+        "compressor": 259790,
+        "purgeable": 501,
+        "swap": {
+          "used": 13795196928,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 137183750,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 48728,
+            "active": 237007,
+            "inactive": 242282,
+            "speculative": 1438,
+            "wired": 234840,
+            "compressor": 247048,
+            "purgeable": 48,
+            "swap": {
+              "used": 13795196928,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 43347,
+            "active": 245288,
+            "inactive": 242745,
+            "speculative": 1931,
+            "wired": 237117,
+            "compressor": 240556,
+            "purgeable": 48,
+            "swap": {
+              "used": 13795196928,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 36292,
+            "active": 249966,
+            "inactive": 246217,
+            "speculative": 3583,
+            "wired": 236891,
+            "compressor": 238064,
+            "purgeable": 800,
+            "swap": {
+              "used": 13795196928,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "none",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 1158526417,
+      "resident_before_touch": 65536,
+      "touch_ns": 122779916,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 43013708,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3828,
+        "active": 185393,
+        "inactive": 176686,
+        "speculative": 7928,
+        "wired": 232950,
+        "compressor": 404405,
+        "purgeable": 0,
+        "swap": {
+          "used": 13770031104,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 1667,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3833,
+            "active": 185398,
+            "inactive": 176690,
+            "speculative": 7928,
+            "wired": 232950,
+            "compressor": 404398,
+            "purgeable": 0,
+            "swap": {
+              "used": 13770031104,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 900,
+            "active": 185525,
+            "inactive": 176779,
+            "speculative": 7950,
+            "wired": 232971,
+            "compressor": 407759,
+            "purgeable": 0,
+            "swap": {
+              "used": 13770031104,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 900,
+            "active": 185525,
+            "inactive": 176779,
+            "speculative": 7950,
+            "wired": 232971,
+            "compressor": 407759,
+            "purgeable": 0,
+            "swap": {
+              "used": 13770031104,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "dontneed",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 505630208,
+      "resident_before_touch": 65536,
+      "touch_ns": 122245000,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 46986167,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3635,
+        "active": 254258,
+        "inactive": 247064,
+        "speculative": 6524,
+        "wired": 233056,
+        "compressor": 266201,
+        "purgeable": 970,
+        "swap": {
+          "used": 13761642496,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 25651958,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3619,
+            "active": 253947,
+            "inactive": 246754,
+            "speculative": 6524,
+            "wired": 233072,
+            "compressor": 267081,
+            "purgeable": 970,
+            "swap": {
+              "used": 13761642496,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3482,
+            "active": 255718,
+            "inactive": 248434,
+            "speculative": 6595,
+            "wired": 233039,
+            "compressor": 263824,
+            "purgeable": 976,
+            "swap": {
+              "used": 13761642496,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3482,
+            "active": 255718,
+            "inactive": 248434,
+            "speculative": 6595,
+            "wired": 233039,
+            "compressor": 263824,
+            "purgeable": 976,
+            "swap": {
+              "used": 13761642496,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "munmap",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 886378458,
+      "resident_before_touch": 65536,
+      "touch_ns": 315772208,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 38631709,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3653,
+        "active": 172111,
+        "inactive": 164903,
+        "speculative": 6324,
+        "wired": 234220,
+        "compressor": 430266,
+        "purgeable": 0,
+        "swap": {
+          "used": 13744865280,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 8767667,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2755,
+            "active": 172733,
+            "inactive": 165528,
+            "speculative": 6303,
+            "wired": 233831,
+            "compressor": 430166,
+            "purgeable": 0,
+            "swap": {
+              "used": 13744865280,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3627,
+            "active": 176001,
+            "inactive": 168212,
+            "speculative": 7005,
+            "wired": 234151,
+            "compressor": 421186,
+            "purgeable": 0,
+            "swap": {
+              "used": 13744865280,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 897,
+            "active": 164730,
+            "inactive": 156444,
+            "speculative": 7173,
+            "wired": 234760,
+            "compressor": 446543,
+            "purgeable": 0,
+            "swap": {
+              "used": 13728088064,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "ms-invalidate",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 551272916,
+      "resident_before_touch": 65536,
+      "touch_ns": 170417417,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 55836584,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 905,
+        "active": 237768,
+        "inactive": 225059,
+        "speculative": 11849,
+        "wired": 230835,
+        "compressor": 304496,
+        "purgeable": 254,
+        "swap": {
+          "used": 13677690880,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 260187250,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 38392,
+            "active": 215019,
+            "inactive": 201388,
+            "speculative": 12674,
+            "wired": 231769,
+            "compressor": 311829,
+            "purgeable": 453,
+            "swap": {
+              "used": 13677690880,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 34034,
+            "active": 226035,
+            "inactive": 211882,
+            "speculative": 13307,
+            "wired": 233037,
+            "compressor": 293047,
+            "purgeable": 0,
+            "swap": {
+              "used": 13677690880,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 21282,
+            "active": 255132,
+            "inactive": 240418,
+            "speculative": 14019,
+            "wired": 234988,
+            "compressor": 245185,
+            "purgeable": 461,
+            "swap": {
+              "used": 13677690880,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "none",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 306809209,
+      "resident_before_touch": 25611,
+      "touch_ns": 2113243167,
+      "touch_faults": {
+        "minor": 1,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 36150334,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4355,
+        "active": 244684,
+        "inactive": 241373,
+        "speculative": 2896,
+        "wired": 235050,
+        "compressor": 282614,
+        "purgeable": 0,
+        "swap": {
+          "used": 13677690880,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 208,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4397,
+            "active": 244687,
+            "inactive": 241376,
+            "speculative": 2896,
+            "wired": 235050,
+            "compressor": 282625,
+            "purgeable": 0,
+            "swap": {
+              "used": 13677690880,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1633,
+            "active": 246958,
+            "inactive": 243346,
+            "speculative": 3030,
+            "wired": 235066,
+            "compressor": 279757,
+            "purgeable": 0,
+            "swap": {
+              "used": 13669302272,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1633,
+            "active": 246958,
+            "inactive": 243346,
+            "speculative": 3030,
+            "wired": 235066,
+            "compressor": 279757,
+            "purgeable": 0,
+            "swap": {
+              "used": 13669302272,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "dontneed",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 302290083,
+      "resident_before_touch": 22070,
+      "touch_ns": 3877976083,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 64314,
+      "mincore_ns": 39188000,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 2578,
+        "active": 165580,
+        "inactive": 159001,
+        "speculative": 6204,
+        "wired": 227961,
+        "compressor": 448926,
+        "purgeable": 0,
+        "swap": {
+          "used": 13652525056,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 83098875,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 909,
+            "active": 161885,
+            "inactive": 155459,
+            "speculative": 6268,
+            "wired": 228241,
+            "compressor": 458393,
+            "purgeable": 0,
+            "swap": {
+              "used": 13652525056,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 59830
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2153,
+            "active": 158457,
+            "inactive": 151665,
+            "speculative": 6308,
+            "wired": 224117,
+            "compressor": 468399,
+            "purgeable": 0,
+            "swap": {
+              "used": 13652525056,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 59830
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3254,
+            "active": 155677,
+            "inactive": 147163,
+            "speculative": 7665,
+            "wired": 232422,
+            "compressor": 464897,
+            "purgeable": 0,
+            "swap": {
+              "used": 13726449664,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 55405
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "munmap",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 321995250,
+      "resident_before_touch": 23232,
+      "touch_ns": 2503516416,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 44115375,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4423,
+        "active": 242367,
+        "inactive": 238253,
+        "speculative": 3396,
+        "wired": 232580,
+        "compressor": 290727,
+        "purgeable": 11,
+        "swap": {
+          "used": 13709672448,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 10243292,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3991,
+            "active": 242396,
+            "inactive": 238282,
+            "speculative": 3396,
+            "wired": 232547,
+            "compressor": 290717,
+            "purgeable": 11,
+            "swap": {
+              "used": 13709672448,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4424,
+            "active": 242610,
+            "inactive": 238492,
+            "speculative": 3396,
+            "wired": 231699,
+            "compressor": 290512,
+            "purgeable": 11,
+            "swap": {
+              "used": 13709672448,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 901,
+            "active": 237089,
+            "inactive": 221731,
+            "speculative": 14492,
+            "wired": 231623,
+            "compressor": 305208,
+            "purgeable": 464,
+            "swap": {
+              "used": 13709672448,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "ms-invalidate",
+      "repeat": 2,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 303728833,
+      "resident_before_touch": 30517,
+      "touch_ns": 5252647750,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 36503583,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4047,
+        "active": 196682,
+        "inactive": 191347,
+        "speculative": 4886,
+        "wired": 241940,
+        "compressor": 372098,
+        "purgeable": 0,
+        "swap": {
+          "used": 13941604352,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 107122125,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 66941,
+            "active": 171341,
+            "inactive": 174021,
+            "speculative": 5246,
+            "wired": 237080,
+            "compressor": 357055,
+            "purgeable": 2018,
+            "swap": {
+              "used": 13941604352,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 62487,
+            "active": 188705,
+            "inactive": 182168,
+            "speculative": 5779,
+            "wired": 237119,
+            "compressor": 334822,
+            "purgeable": 2018,
+            "swap": {
+              "used": 13941604352,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 44530,
+            "active": 223854,
+            "inactive": 215722,
+            "speculative": 7515,
+            "wired": 235394,
+            "compressor": 284067,
+            "purgeable": 2511,
+            "swap": {
+              "used": 13916438528,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "none",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 83,
+      "resident_before_touch": 0,
+      "touch_ns": 2782968875,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 42518541,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4329,
+        "active": 254668,
+        "inactive": 246023,
+        "speculative": 7819,
+        "wired": 231436,
+        "compressor": 266385,
+        "purgeable": 141,
+        "swap": {
+          "used": 13899661312,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 83,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4338,
+            "active": 254671,
+            "inactive": 246025,
+            "speculative": 7819,
+            "wired": 231436,
+            "compressor": 266394,
+            "purgeable": 141,
+            "swap": {
+              "used": 13899661312,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 937,
+            "active": 254581,
+            "inactive": 245903,
+            "speculative": 7802,
+            "wired": 231436,
+            "compressor": 271231,
+            "purgeable": 80,
+            "swap": {
+              "used": 13899661312,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2897,
+            "active": 227466,
+            "inactive": 221324,
+            "speculative": 5237,
+            "wired": 233393,
+            "compressor": 320067,
+            "purgeable": 0,
+            "swap": {
+              "used": 13899661312,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "dontneed",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 42,
+      "resident_before_touch": 0,
+      "touch_ns": 3458103625,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 42714125,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4416,
+        "active": 252302,
+        "inactive": 247864,
+        "speculative": 3966,
+        "wired": 229991,
+        "compressor": 272639,
+        "purgeable": 1024,
+        "swap": {
+          "used": 13882884096,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 24594042,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4359,
+            "active": 228642,
+            "inactive": 272125,
+            "speculative": 3982,
+            "wired": 229992,
+            "compressor": 272598,
+            "purgeable": 1024,
+            "swap": {
+              "used": 13882884096,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3598,
+            "active": 252949,
+            "inactive": 248430,
+            "speculative": 3982,
+            "wired": 231849,
+            "compressor": 270642,
+            "purgeable": 0,
+            "swap": {
+              "used": 13882884096,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4103,
+            "active": 253472,
+            "inactive": 249000,
+            "speculative": 3814,
+            "wired": 231104,
+            "compressor": 269806,
+            "purgeable": 137,
+            "swap": {
+              "used": 13882884096,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "munmap",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 125,
+      "resident_before_touch": 0,
+      "touch_ns": 2531402334,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 37971834,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4826,
+        "active": 263572,
+        "inactive": 258799,
+        "speculative": 4013,
+        "wired": 234698,
+        "compressor": 245652,
+        "purgeable": 43,
+        "swap": {
+          "used": 13882884096,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 9836583,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4914,
+            "active": 263575,
+            "inactive": 258801,
+            "speculative": 4013,
+            "wired": 234665,
+            "compressor": 245651,
+            "purgeable": 43,
+            "swap": {
+              "used": 13882884096,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4305,
+            "active": 264177,
+            "inactive": 259052,
+            "speculative": 4017,
+            "wired": 233994,
+            "compressor": 245597,
+            "purgeable": 41,
+            "swap": {
+              "used": 13882884096,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4203,
+            "active": 260454,
+            "inactive": 253968,
+            "speculative": 6054,
+            "wired": 232930,
+            "compressor": 253712,
+            "purgeable": 497,
+            "swap": {
+              "used": 13882884096,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "ms-invalidate",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 42,
+      "resident_before_touch": 0,
+      "touch_ns": 2471009500,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 43575875,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4680,
+        "active": 248420,
+        "inactive": 246130,
+        "speculative": 1971,
+        "wired": 228166,
+        "compressor": 281996,
+        "purgeable": 72,
+        "swap": {
+          "used": 13874495488,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 118488459,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 61067,
+            "active": 210034,
+            "inactive": 225321,
+            "speculative": 2722,
+            "wired": 233536,
+            "compressor": 278454,
+            "purgeable": 72,
+            "swap": {
+              "used": 13857718272,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 57857,
+            "active": 230429,
+            "inactive": 226924,
+            "speculative": 2942,
+            "wired": 233088,
+            "compressor": 260118,
+            "purgeable": 80,
+            "swap": {
+              "used": 13857718272,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 43393,
+            "active": 244517,
+            "inactive": 240522,
+            "speculative": 2965,
+            "wired": 237990,
+            "compressor": 241903,
+            "purgeable": 8,
+            "swap": {
+              "used": 13857718272,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "none",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 1045941000,
+      "resident_before_touch": 65536,
+      "touch_ns": 194056375,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 39987541,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4158,
+        "active": 171550,
+        "inactive": 167929,
+        "speculative": 2927,
+        "wired": 230013,
+        "compressor": 435024,
+        "purgeable": 0,
+        "swap": {
+          "used": 13840941056,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 250,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4164,
+            "active": 171554,
+            "inactive": 167933,
+            "speculative": 2927,
+            "wired": 230013,
+            "compressor": 435018,
+            "purgeable": 0,
+            "swap": {
+              "used": 13840941056,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4144,
+            "active": 178380,
+            "inactive": 174510,
+            "speculative": 3128,
+            "wired": 227787,
+            "compressor": 423479,
+            "purgeable": 0,
+            "swap": {
+              "used": 13840941056,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4086,
+            "active": 199084,
+            "inactive": 194503,
+            "speculative": 3723,
+            "wired": 228566,
+            "compressor": 380599,
+            "purgeable": 0,
+            "swap": {
+              "used": 13840941056,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "dontneed",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 426437084,
+      "resident_before_touch": 65536,
+      "touch_ns": 221823666,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 49894167,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3136,
+        "active": 259601,
+        "inactive": 254714,
+        "speculative": 4421,
+        "wired": 230783,
+        "compressor": 257769,
+        "purgeable": 2310,
+        "swap": {
+          "used": 13840941056,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 59477958,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2062,
+            "active": 255635,
+            "inactive": 250709,
+            "speculative": 4455,
+            "wired": 230043,
+            "compressor": 267279,
+            "purgeable": 2310,
+            "swap": {
+              "used": 13840941056,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1810,
+            "active": 246222,
+            "inactive": 241264,
+            "speculative": 4470,
+            "wired": 230499,
+            "compressor": 285648,
+            "purgeable": 2310,
+            "swap": {
+              "used": 13840941056,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1989,
+            "active": 208046,
+            "inactive": 202896,
+            "speculative": 4488,
+            "wired": 234949,
+            "compressor": 358084,
+            "purgeable": 92,
+            "swap": {
+              "used": 13840941056,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "munmap",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 959192000,
+      "resident_before_touch": 65536,
+      "touch_ns": 206114458,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 43130208,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3260,
+        "active": 183386,
+        "inactive": 173480,
+        "speculative": 8971,
+        "wired": 238532,
+        "compressor": 402238,
+        "purgeable": 0,
+        "swap": {
+          "used": 13807386624,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 11414125,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3895,
+            "active": 184064,
+            "inactive": 173907,
+            "speculative": 8998,
+            "wired": 237694,
+            "compressor": 402699,
+            "purgeable": 0,
+            "swap": {
+              "used": 13807386624,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3895,
+            "active": 184064,
+            "inactive": 173907,
+            "speculative": 8998,
+            "wired": 237694,
+            "compressor": 402699,
+            "purgeable": 0,
+            "swap": {
+              "used": 13807386624,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3895,
+            "active": 184064,
+            "inactive": 173907,
+            "speculative": 8998,
+            "wired": 237694,
+            "compressor": 402699,
+            "purgeable": 0,
+            "swap": {
+              "used": 13807386624,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "ms-invalidate",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 1159695458,
+      "resident_before_touch": 65536,
+      "touch_ns": 174266458,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 64428,
+      "mincore_ns": 35503792,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4559,
+        "active": 159801,
+        "inactive": 152716,
+        "speculative": 6677,
+        "wired": 227017,
+        "compressor": 460778,
+        "purgeable": 0,
+        "swap": {
+          "used": 13780582400,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 105714458,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 59843,
+            "active": 139232,
+            "inactive": 131279,
+            "speculative": 7447,
+            "wired": 227020,
+            "compressor": 446472,
+            "purgeable": 0,
+            "swap": {
+              "used": 13780582400,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 49070,
+            "active": 151995,
+            "inactive": 144022,
+            "speculative": 7469,
+            "wired": 231548,
+            "compressor": 427382,
+            "purgeable": 0,
+            "swap": {
+              "used": 13780582400,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 44616,
+            "active": 190678,
+            "inactive": 180907,
+            "speculative": 9517,
+            "wired": 233745,
+            "compressor": 351718,
+            "purgeable": 1858,
+            "swap": {
+              "used": 13780582400,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "none",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 311614833,
+      "resident_before_touch": 28321,
+      "touch_ns": 3127143000,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 38030959,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3947,
+        "active": 164270,
+        "inactive": 160022,
+        "speculative": 3126,
+        "wired": 233737,
+        "compressor": 445989,
+        "purgeable": 0,
+        "swap": {
+          "used": 13763805184,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 167,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3955,
+            "active": 164274,
+            "inactive": 160025,
+            "speculative": 3126,
+            "wired": 233737,
+            "compressor": 445981,
+            "purgeable": 0,
+            "swap": {
+              "used": 13763805184,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3205,
+            "active": 168663,
+            "inactive": 164650,
+            "speculative": 3159,
+            "wired": 232727,
+            "compressor": 437992,
+            "purgeable": 0,
+            "swap": {
+              "used": 13763805184,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 902,
+            "active": 168367,
+            "inactive": 163793,
+            "speculative": 3778,
+            "wired": 235422,
+            "compressor": 438778,
+            "purgeable": 0,
+            "swap": {
+              "used": 13755416576,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "dontneed",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 313671958,
+      "resident_before_touch": 50199,
+      "touch_ns": 2691346292,
+      "touch_faults": {
+        "minor": 0,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 40692792,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4859,
+        "active": 200092,
+        "inactive": 198437,
+        "speculative": 911,
+        "wired": 230784,
+        "compressor": 375935,
+        "purgeable": 0,
+        "swap": {
+          "used": 13721862144,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 23974042,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4530,
+            "active": 184550,
+            "inactive": 219360,
+            "speculative": 911,
+            "wired": 230766,
+            "compressor": 371217,
+            "purgeable": 0,
+            "swap": {
+              "used": 13721862144,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3144,
+            "active": 203674,
+            "inactive": 214342,
+            "speculative": 974,
+            "wired": 231730,
+            "compressor": 357260,
+            "purgeable": 0,
+            "swap": {
+              "used": 13721862144,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3942,
+            "active": 190535,
+            "inactive": 188890,
+            "speculative": 997,
+            "wired": 234730,
+            "compressor": 391477,
+            "purgeable": 0,
+            "swap": {
+              "used": 13721862144,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "munmap",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 326856541,
+      "resident_before_touch": 37216,
+      "touch_ns": 3314152833,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 44473166,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3904,
+        "active": 214588,
+        "inactive": 211574,
+        "speculative": 2287,
+        "wired": 231284,
+        "compressor": 347361,
+        "purgeable": 28,
+        "swap": {
+          "used": 13705084928,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 10747625,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3840,
+            "active": 215557,
+            "inactive": 212493,
+            "speculative": 2290,
+            "wired": 231252,
+            "compressor": 345699,
+            "purgeable": 36,
+            "swap": {
+              "used": 13705084928,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4171,
+            "active": 222325,
+            "inactive": 216575,
+            "speculative": 4994,
+            "wired": 231270,
+            "compressor": 331941,
+            "purgeable": 88,
+            "swap": {
+              "used": 13705084928,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3543,
+            "active": 238409,
+            "inactive": 222375,
+            "speculative": 15349,
+            "wired": 230629,
+            "compressor": 300552,
+            "purgeable": 176,
+            "swap": {
+              "used": 13705084928,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "ms-invalidate",
+      "repeat": 3,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 301357708,
+      "resident_before_touch": 54542,
+      "touch_ns": 2409615541,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 40691000,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3934,
+        "active": 238643,
+        "inactive": 236194,
+        "speculative": 1723,
+        "wired": 235254,
+        "compressor": 295769,
+        "purgeable": 0,
+        "swap": {
+          "used": 13688307712,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 101746292,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 69018,
+            "active": 196107,
+            "inactive": 218072,
+            "speculative": 1723,
+            "wired": 230543,
+            "compressor": 295568,
+            "purgeable": 2048,
+            "swap": {
+              "used": 13688307712,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 67810,
+            "active": 198025,
+            "inactive": 218071,
+            "speculative": 1779,
+            "wired": 230536,
+            "compressor": 294953,
+            "purgeable": 2501,
+            "swap": {
+              "used": 13688307712,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 61974,
+            "active": 210670,
+            "inactive": 218065,
+            "speculative": 1811,
+            "wired": 230048,
+            "compressor": 288768,
+            "purgeable": 2340,
+            "swap": {
+              "used": 13688307712,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "none",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 0,
+      "resident_before_touch": 0,
+      "touch_ns": 4715377458,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 44384500,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 2391,
+        "active": 155501,
+        "inactive": 151990,
+        "speculative": 2617,
+        "wired": 234710,
+        "compressor": 462819,
+        "purgeable": 0,
+        "swap": {
+          "used": 13648134144,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 42,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2402,
+            "active": 155500,
+            "inactive": 151991,
+            "speculative": 2617,
+            "wired": 234710,
+            "compressor": 462812,
+            "purgeable": 0,
+            "swap": {
+              "used": 13648134144,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3850,
+            "active": 156405,
+            "inactive": 152842,
+            "speculative": 2666,
+            "wired": 234757,
+            "compressor": 460832,
+            "purgeable": 0,
+            "swap": {
+              "used": 13682475008,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3850,
+            "active": 156405,
+            "inactive": 152842,
+            "speculative": 2666,
+            "wired": 234757,
+            "compressor": 460832,
+            "purgeable": 0,
+            "swap": {
+              "used": 13699776512,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 64601
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "dontneed",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 41,
+      "resident_before_touch": 0,
+      "touch_ns": 4058320542,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 35669292,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4847,
+        "active": 255784,
+        "inactive": 253013,
+        "speculative": 2280,
+        "wired": 229404,
+        "compressor": 266052,
+        "purgeable": 2871,
+        "swap": {
+          "used": 13699776512,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 19038792,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4061,
+            "active": 227936,
+            "inactive": 281569,
+            "speculative": 2280,
+            "wired": 230530,
+            "compressor": 264862,
+            "purgeable": 2871,
+            "swap": {
+              "used": 13699776512,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3664,
+            "active": 231367,
+            "inactive": 281569,
+            "speculative": 2280,
+            "wired": 227558,
+            "compressor": 264582,
+            "purgeable": 2871,
+            "swap": {
+              "used": 13699776512,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4654,
+            "active": 239138,
+            "inactive": 276689,
+            "speculative": 2038,
+            "wired": 227219,
+            "compressor": 261467,
+            "purgeable": 2359,
+            "swap": {
+              "used": 13699776512,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "munmap",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 41,
+      "resident_before_touch": 0,
+      "touch_ns": 2815448125,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 36217583,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4573,
+        "active": 260921,
+        "inactive": 254072,
+        "speculative": 5461,
+        "wired": 226931,
+        "compressor": 258977,
+        "purgeable": 2589,
+        "swap": {
+          "used": 13674610688,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 9583375,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4628,
+            "active": 260771,
+            "inactive": 254297,
+            "speculative": 5461,
+            "wired": 226898,
+            "compressor": 258962,
+            "purgeable": 2589,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 5483,
+            "active": 260536,
+            "inactive": 254653,
+            "speculative": 5463,
+            "wired": 226494,
+            "compressor": 258815,
+            "purgeable": 2205,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4160,
+            "active": 261484,
+            "inactive": 254282,
+            "speculative": 6380,
+            "wired": 225859,
+            "compressor": 259059,
+            "purgeable": 2207,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "fault",
+      "evict": "ms-invalidate",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 41,
+      "resident_before_touch": 0,
+      "touch_ns": 1923309459,
+      "touch_faults": {
+        "minor": 0,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 42458125,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4334,
+        "active": 259198,
+        "inactive": 256628,
+        "speculative": 1885,
+        "wired": 230349,
+        "compressor": 259143,
+        "purgeable": 0,
+        "swap": {
+          "used": 13674610688,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 101708042,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 66940,
+            "active": 197612,
+            "inactive": 256629,
+            "speculative": 1915,
+            "wired": 230365,
+            "compressor": 257602,
+            "purgeable": 0,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 65748,
+            "active": 199546,
+            "inactive": 256627,
+            "speculative": 1967,
+            "wired": 230360,
+            "compressor": 257289,
+            "purgeable": 0,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 58941,
+            "active": 207497,
+            "inactive": 255994,
+            "speculative": 2234,
+            "wired": 230234,
+            "compressor": 256432,
+            "purgeable": 2648,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "none",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 868743459,
+      "resident_before_touch": 65536,
+      "touch_ns": 124577208,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 38315208,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4714,
+        "active": 199997,
+        "inactive": 198185,
+        "speculative": 1067,
+        "wired": 230840,
+        "compressor": 376221,
+        "purgeable": 0,
+        "swap": {
+          "used": 13674610688,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 125,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4721,
+            "active": 200002,
+            "inactive": 198189,
+            "speculative": 1067,
+            "wired": 230840,
+            "compressor": 376213,
+            "purgeable": 0,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3945,
+            "active": 207684,
+            "inactive": 205828,
+            "speculative": 1069,
+            "wired": 230787,
+            "compressor": 361587,
+            "purgeable": 0,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3945,
+            "active": 207684,
+            "inactive": 205828,
+            "speculative": 1069,
+            "wired": 230787,
+            "compressor": 361587,
+            "purgeable": 0,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "dontneed",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 640047416,
+      "resident_before_touch": 65536,
+      "touch_ns": 129958708,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 41402000,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4258,
+        "active": 239395,
+        "inactive": 236583,
+        "speculative": 1569,
+        "wired": 233087,
+        "compressor": 296375,
+        "purgeable": 2632,
+        "swap": {
+          "used": 13674610688,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 29757875,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4276,
+            "active": 239167,
+            "inactive": 236247,
+            "speculative": 1767,
+            "wired": 233087,
+            "compressor": 296930,
+            "purgeable": 2632,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3643,
+            "active": 245175,
+            "inactive": 242565,
+            "speculative": 2062,
+            "wired": 231845,
+            "compressor": 285600,
+            "purgeable": 3085,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3837,
+            "active": 248717,
+            "inactive": 245644,
+            "speculative": 2308,
+            "wired": 233118,
+            "compressor": 277301,
+            "purgeable": 904,
+            "swap": {
+              "used": 13674610688,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "munmap",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 498786916,
+      "resident_before_touch": 65536,
+      "touch_ns": 131162750,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 48314250,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 2748,
+        "active": 258842,
+        "inactive": 255735,
+        "speculative": 2505,
+        "wired": 233056,
+        "compressor": 256902,
+        "purgeable": 6,
+        "swap": {
+          "used": 13657833472,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 12237583,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3031,
+            "active": 258000,
+            "inactive": 254866,
+            "speculative": 2523,
+            "wired": 233029,
+            "compressor": 258638,
+            "purgeable": 6,
+            "swap": {
+              "used": 13657833472,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2135,
+            "active": 249861,
+            "inactive": 246244,
+            "speculative": 2894,
+            "wired": 233047,
+            "compressor": 276236,
+            "purgeable": 6,
+            "swap": {
+              "used": 13649444864,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3458,
+            "active": 248554,
+            "inactive": 241125,
+            "speculative": 6437,
+            "wired": 232836,
+            "compressor": 278015,
+            "purgeable": 139,
+            "swap": {
+              "used": 13649444864,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "pread",
+      "evict": "ms-invalidate",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 1242252542,
+      "resident_before_touch": 65536,
+      "touch_ns": 203375500,
+      "touch_faults": {
+        "minor": 65536,
+        "major": 0
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 35753792,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 1502,
+        "active": 165032,
+        "inactive": 149194,
+        "speculative": 15221,
+        "wired": 227204,
+        "compressor": 452595,
+        "purgeable": 0,
+        "swap": {
+          "used": 13565558784,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 90795000,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 58580,
+            "active": 142580,
+            "inactive": 124351,
+            "speculative": 17554,
+            "wired": 227983,
+            "compressor": 440191,
+            "purgeable": 8,
+            "swap": {
+              "used": 13565558784,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 50053,
+            "active": 158737,
+            "inactive": 139684,
+            "speculative": 18344,
+            "wired": 227097,
+            "compressor": 417161,
+            "purgeable": 16,
+            "swap": {
+              "used": 13565558784,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 9482,
+            "active": 207445,
+            "inactive": 183975,
+            "speculative": 22614,
+            "wired": 231084,
+            "compressor": 356889,
+            "purgeable": 589,
+            "swap": {
+              "used": 13540392960,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "none",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 318564458,
+      "resident_before_touch": 19799,
+      "touch_ns": 3951663625,
+      "touch_faults": {
+        "minor": 5,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 39298417,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3915,
+        "active": 180076,
+        "inactive": 175585,
+        "speculative": 4026,
+        "wired": 226282,
+        "compressor": 421075,
+        "purgeable": 0,
+        "swap": {
+          "used": 13498449920,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 83,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3923,
+            "active": 180080,
+            "inactive": 175590,
+            "speculative": 4026,
+            "wired": 226282,
+            "compressor": 421067,
+            "purgeable": 0,
+            "swap": {
+              "used": 13498449920,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3885,
+            "active": 184365,
+            "inactive": 179393,
+            "speculative": 4338,
+            "wired": 226298,
+            "compressor": 412792,
+            "purgeable": 0,
+            "swap": {
+              "used": 13498449920,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3189,
+            "active": 175097,
+            "inactive": 168725,
+            "speculative": 5542,
+            "wired": 232261,
+            "compressor": 425545,
+            "purgeable": 0,
+            "swap": {
+              "used": 13498449920,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "dontneed",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 302528084,
+      "resident_before_touch": 43363,
+      "touch_ns": 2332362833,
+      "touch_faults": {
+        "minor": 0,
+        "major": 65536
+      },
+      "resident_after_touch": 65520,
+      "mincore_ns": 40178458,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 1503,
+        "active": 243347,
+        "inactive": 242196,
+        "speculative": 386,
+        "wired": 229969,
+        "compressor": 292468,
+        "purgeable": 882,
+        "swap": {
+          "used": 13498449920,
+          "total": 15032385536
+        },
+        "pressure": "normal"
+      },
+      "evict_ns": 33525917,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1456,
+            "active": 215273,
+            "inactive": 265191,
+            "speculative": 388,
+            "wired": 229969,
+            "compressor": 297821,
+            "purgeable": 882,
+            "swap": {
+              "used": 13498449920,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65520
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1456,
+            "active": 215273,
+            "inactive": 265191,
+            "speculative": 388,
+            "wired": 229969,
+            "compressor": 297821,
+            "purgeable": 882,
+            "swap": {
+              "used": 13498449920,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65520
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 1456,
+            "active": 215273,
+            "inactive": 265191,
+            "speculative": 388,
+            "wired": 229969,
+            "compressor": 297821,
+            "purgeable": 882,
+            "swap": {
+              "used": 13498449920,
+              "total": 15032385536
+            },
+            "pressure": "normal"
+          },
+          "resident": 65520
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "munmap",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 508985625,
+      "resident_before_touch": 18476,
+      "touch_ns": 3672265542,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 44564292,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3079,
+        "active": 180103,
+        "inactive": 176374,
+        "speculative": 2883,
+        "wired": 235266,
+        "compressor": 413342,
+        "purgeable": 0,
+        "swap": {
+          "used": 13473284096,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 11687208,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 4055,
+            "active": 179454,
+            "inactive": 175673,
+            "speculative": 2891,
+            "wired": 235236,
+            "compressor": 413997,
+            "purgeable": 0,
+            "swap": {
+              "used": 13473284096,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 3730,
+            "active": 182021,
+            "inactive": 177182,
+            "speculative": 4259,
+            "wired": 235261,
+            "compressor": 408668,
+            "purgeable": 0,
+            "swap": {
+              "used": 13473284096,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 2148,
+            "active": 185272,
+            "inactive": 172534,
+            "speculative": 11994,
+            "wired": 230387,
+            "compressor": 407425,
+            "purgeable": 0,
+            "swap": {
+              "used": 13473284096,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 65536
+        }
+      ]
+    },
+    {
+      "warm": "rdadvise",
+      "evict": "ms-invalidate",
+      "repeat": 4,
+      "size": 1073741824,
+      "pages": 65536,
+      "hog_footprint": 4298099976,
+      "warm_ns": 306386708,
+      "resident_before_touch": 41871,
+      "touch_ns": 3351765750,
+      "touch_faults": {
+        "minor": 4,
+        "major": 65536
+      },
+      "resident_after_touch": 65536,
+      "mincore_ns": 41777625,
+      "before_evict": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4113,
+        "active": 166468,
+        "inactive": 164650,
+        "speculative": 851,
+        "wired": 231614,
+        "compressor": 443450,
+        "purgeable": 727,
+        "swap": {
+          "used": 13464895488,
+          "total": 15032385536
+        },
+        "pressure": "warn"
+      },
+      "evict_ns": 111985917,
+      "after": [
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 68847,
+            "active": 142304,
+            "inactive": 140878,
+            "speculative": 853,
+            "wired": 231084,
+            "compressor": 427473,
+            "purgeable": 727,
+            "swap": {
+              "used": 13464895488,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 66529,
+            "active": 152333,
+            "inactive": 150777,
+            "speculative": 880,
+            "wired": 231100,
+            "compressor": 409810,
+            "purgeable": 727,
+            "swap": {
+              "used": 13464895488,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        },
+        {
+          "system": {
+            "page_size": 16384,
+            "total": 17179869184,
+            "free": 50892,
+            "active": 196997,
+            "inactive": 194953,
+            "speculative": 1196,
+            "wired": 232091,
+            "compressor": 334983,
+            "purgeable": 729,
+            "swap": {
+              "used": 13464895488,
+              "total": 15032385536
+            },
+            "pressure": "warn"
+          },
+          "resident": 0
+        }
+      ]
+    }
+  ]
+}
