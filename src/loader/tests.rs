@@ -389,7 +389,7 @@ fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
 }
 
 #[test]
-fn a_failed_rewarm_does_not_leave_later_gets_waiting_on_it() {
+fn a_failed_rewarm_hands_its_pages_back_so_a_later_get_retries_them() {
     let fx = Fixture::new();
     let loader = Arc::new(fx.open(BUDGET));
     let late = fx.index.by_name("blk.13.ffn_up.weight").unwrap();
@@ -399,18 +399,32 @@ fn a_failed_rewarm_does_not_leave_later_gets_waiting_on_it() {
     assert!(loader.audit().unwrap().stolen.0 >= MIB - PAGE_SIZE);
     // Break the loader's contract on purpose, as `a_failed_read_uncharges_the_tensor_...` does:
     // cut the file under it, so the `pread` of the stolen pages fails.
-    std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .open(fx.file.path())
-        .unwrap()
-        .set_len(fx.index.file_len().0 / 2)
         .unwrap();
-    assert!(matches!(loader.get(late), Err(LoadError::Io(_))));
-    // The failed get must have ended its rewarm. Nothing is left to read, so this one is a plain
-    // hit.
-    within(Duration::from_secs(10), move || {
-        assert!(loader.get(late).is_ok());
-    });
+    let cut = fx.index.file_len().0 / 2;
+    file.set_len(cut).unwrap();
+
+    // Each get must read the pages back again, so each fails again, and none waits on the one
+    // before it.
+    let outcomes = {
+        let loader = Arc::clone(&loader);
+        within(Duration::from_secs(10), move || {
+            [(); 3].map(|()| loader.get(late).map(|guard| guard.len()))
+        })
+    };
+    for (n, outcome) in outcomes.iter().enumerate() {
+        assert!(
+            matches!(outcome, Err(LoadError::Io(_))),
+            "get {n} after the failed rewarm returned {outcome:?}: it did not retry the pages"
+        );
+    }
+
+    // With the file whole again the next get reads them back and serves the right bytes.
+    file.set_len(fx.index.file_len().0).unwrap();
+    file.write_all_at(&fx.bytes[cut as usize..], cut).unwrap();
+    assert_eq!(&loader.get(late).unwrap()[..], fx.expected(late));
 }
 
 #[test]
