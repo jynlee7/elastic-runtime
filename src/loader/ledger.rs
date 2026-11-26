@@ -566,8 +566,9 @@ impl Residency {
         }
     }
 
-    /// An audit found `run` missing from core although the tensor is charged. The ledger keeps
-    /// charging it. The next pinning `admit` returns the gap as `rewarm`.
+    /// `run` is missing from core although the tensor is charged: an audit found it, or a rewarm
+    /// failed to read it back. The ledger keeps charging it. The next pinning `admit` returns the
+    /// gap as `rewarm`.
     pub fn stolen(&mut self, id: TensorId, run: PageRun, at: Duration) {
         let slot = &mut self.core.slots[id.index()];
         if !matches!(slot.state, TensorState::Resident { .. }) {

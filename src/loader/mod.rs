@@ -547,17 +547,21 @@ enum Admitted<'l> {
 }
 
 /// Stolen pages of a pinned tensor that this thread must read back before it returns the guard.
-/// Dropping it, read or not, ends the rewarm and wakes the gets waiting on it.
+/// Dropping it ends the rewarm and wakes the gets waiting on it. Runs not read by then, because a
+/// `pread` failed or a panic unwound, go back to the ledger as stolen in the same lock hold that
+/// ends the rewarm, so the next `get` reads them again instead of finding nothing to do.
 struct Rewarm<'l> {
     loader: &'l Loader,
     id: TensorId,
+    /// Not yet read back, in file order.
     runs: Vec<PageRun>,
 }
 
 impl Rewarm<'_> {
-    fn run(self) -> io::Result<()> {
-        for &run in &self.runs {
+    fn run(mut self) -> io::Result<()> {
+        while let Some(&run) = self.runs.first() {
             self.loader.read_pages(run)?;
+            self.runs.remove(0);
         }
         Ok(())
     }
@@ -565,7 +569,14 @@ impl Rewarm<'_> {
 
 impl Drop for Rewarm<'_> {
     fn drop(&mut self) {
-        self.loader.lock().rewarming.remove(&self.id);
+        {
+            let mut st = self.loader.lock();
+            let at = self.loader.now();
+            for &run in &self.runs {
+                st.ledger.stolen(self.id, run, at);
+            }
+            st.rewarming.remove(&self.id);
+        }
         self.loader.changed.notify_all();
     }
 }
