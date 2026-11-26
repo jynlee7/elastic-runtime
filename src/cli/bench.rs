@@ -3,13 +3,15 @@ use std::{
     fs,
     io::{self, Write},
     path::PathBuf,
+    time::Duration,
 };
 
 use elastic::{
     bench::{
         pair, prefetch,
         release::{self, Config, Mechanism},
-        serve, synth,
+        serve::{self, hot},
+        synth,
         warm::{self, Evict, HogSpec, Warm},
     },
     loader::policy::ReuseInterval,
@@ -116,9 +118,33 @@ struct ServeArgs {
     /// Sample `mincore` and the other readings every this many gets.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     stride: u64,
+    /// `sweep` gets every tensor in file order, so a budget below the file misses on every
+    /// get. `hot` loops over the tensors that fit the budget, so passes after the first hit.
+    #[arg(long, value_enum, default_value_t = Pattern::Sweep)]
+    pattern: Pattern,
+    /// With `--pattern hot`: invalidate one page in this many before each pass after the
+    /// second, so hits must read stolen pages back. 0 steals nothing.
+    #[arg(long, value_name = "PAGES", default_value_t = 4)]
+    steal_every: u64,
+    /// With `--pattern hot`: run two clients for `--seconds` while the budget moves between
+    /// `--budget` and `--floor` every this many milliseconds.
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..))]
+    resize_every: Option<u64>,
+    /// The low budget of `--resize-every`.
+    #[arg(long, value_name = "MiB", default_value_t = 128)]
+    floor: u64,
+    /// How long `--resize-every` runs.
+    #[arg(long, default_value_t = 60)]
+    seconds: u64,
     /// Also write the full report, every sample included, as JSON to this file.
     #[arg(long, value_name = "PATH")]
     json: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Pattern {
+    Sweep,
+    Hot,
 }
 
 #[derive(clap::Args)]
@@ -276,6 +302,12 @@ fn run_warm(args: WarmArgs) -> Result<(), Box<dyn Error>> {
 
 fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     warn_if_pressured()?;
+    if args.pattern == Pattern::Hot {
+        return run_serve_hot(args);
+    }
+    if args.resize_every.is_some() {
+        return Err("--resize-every needs --pattern hot".into());
+    }
     let config = serve::Config {
         model: args.model,
         budget: Bytes(args.budget << 20),
@@ -305,6 +337,67 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     }
 }
 
+fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
+    let config = hot::Config {
+        model: args.model,
+        budget: Bytes(args.budget << 20),
+        evict: args.evict,
+        warm: args.warm,
+    };
+    let (markdown, json, holds) = match args.resize_every {
+        None => {
+            let report = hot::run_hot(&config, args.passes as usize, args.steal_every, |n, p| {
+                eprintln!(
+                    "pass {}: {} hits, {} misses, stole {} KiB, read back {} KiB, {} major faults, {} mismatches",
+                    n + 1,
+                    p.hits,
+                    p.misses,
+                    p.stolen.0 >> 10,
+                    p.reread.0 >> 10,
+                    p.major_faults,
+                    p.mismatches
+                );
+            })?;
+            (
+                report.to_markdown(),
+                serde_json::to_string_pretty(&report)?,
+                report.holds,
+            )
+        }
+        Some(ms) => {
+            let cycle = hot::Cycle {
+                every: Duration::from_millis(ms),
+                floor: Bytes(args.floor << 20),
+                length: Duration::from_secs(args.seconds),
+            };
+            let report = hot::run_resize(&config, cycle, |s| {
+                eprintln!(
+                    "{:.0} ms: to {} MiB in {:.0} ms, still pinned {} MiB, mincore {} concurrent, {} quiescent",
+                    s.at_ms,
+                    s.to.0 >> 20,
+                    s.took_ms,
+                    s.still_pinned.0 >> 20,
+                    s.concurrent.0 >> 20,
+                    s.quiescent.0 >> 20,
+                );
+            })?;
+            (
+                report.to_markdown(),
+                serde_json::to_string_pretty(&report)?,
+                report.holds,
+            )
+        }
+    };
+    if let Some(path) = args.json {
+        fs::write(path, json)?;
+    }
+    writeln!(io::stdout(), "{markdown}")?;
+    if holds {
+        Ok(())
+    } else {
+        Err("the run did not show what its mode requires; see the table".into())
+    }
+}
 fn run_prefetch(args: PrefetchArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.dump_index {
         write!(io::stdout(), "{}", prefetch::dump_index(&path)?)?;

@@ -58,6 +58,7 @@ use std::io;
 use std::ops::{Deref, Range};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -249,6 +250,8 @@ pub struct Loader {
     /// when a rewarm ends. Waiters re-run their admission, so a spurious wakeup is harmless.
     changed: Condvar,
     opened: Instant,
+    /// Bytes that rewarms read back with `pread`, since open.
+    reread: AtomicU64,
 }
 
 impl Loader {
@@ -306,6 +309,7 @@ impl Loader {
             }),
             changed: Condvar::new(),
             opened: Instant::now(),
+            reread: AtomicU64::new(0),
         })
     }
 
@@ -452,9 +456,15 @@ impl Loader {
         ))
     }
 
-    /// Starts recording the ledger's events into `sink`, replacing any earlier sink.
-    pub fn record(&self, sink: TraceSink) {
-        self.lock().ledger.record(sink);
+    /// Bytes of stolen pages that `get`s read back with `pread` since open. No syscalls.
+    pub fn reread(&self) -> Bytes {
+        Bytes(self.reread.load(Ordering::Relaxed))
+    }
+
+    /// Starts recording the ledger's events into `sink`, replacing any earlier sink, which it
+    /// returns. No event falls between the two sinks.
+    pub fn record(&self, sink: TraceSink) -> Option<TraceSink> {
+        self.lock().ledger.record(sink)
     }
 
     /// Stops recording and returns the sink, so the caller can flush it or read its events.
@@ -601,10 +611,10 @@ impl Loader {
     }
 
     /// Reads the pages of `run` into the buffer cache with buffered `pread`s of at most 8 MiB, into
-    /// one bounce buffer.
-    fn read_pages(&self, run: PageRun) -> io::Result<()> {
+    /// one bounce buffer. Returns the bytes read: none in [`Warm::Fault`].
+    fn read_pages(&self, run: PageRun) -> io::Result<u64> {
         if self.paths.warm == Warm::Fault {
-            return Ok(());
+            return Ok(0);
         }
         let range = self.byte_range(run);
         let mut buf = vec![0u8; range.len().min(CHUNK)];
@@ -614,7 +624,7 @@ impl Loader {
             self.file.read_exact_at(&mut buf[..n], at as u64)?;
             at += n;
         }
-        Ok(())
+        Ok(range.len() as u64)
     }
 }
 
@@ -658,7 +668,8 @@ struct Rewarm<'l> {
 impl Rewarm<'_> {
     fn run(mut self) -> io::Result<()> {
         while let Some(&run) = self.runs.get(self.read) {
-            self.loader.read_pages(run)?;
+            let bytes = self.loader.read_pages(run)?;
+            self.loader.reread.fetch_add(bytes, Ordering::Relaxed);
             self.read += 1;
         }
         Ok(())
