@@ -25,7 +25,8 @@ use super::release::{
     self, CHUNK, MIB, SETTLE, Stat, TempFile, check_pages, dedup, gib_per_s, opt_cell, pass, timed,
     word, write_weights,
 };
-use super::sys::{self, Anon, Faults, FileMap};
+use super::sys::{self, Faults};
+use crate::loader::sys::{Anon, FileMap, MADV_DONTNEED};
 use crate::stats::{Bytes, PressureLevel, SystemMemory, process_footprint};
 
 /// An eviction counts as freeing the region at once when free pages rose by at least this
@@ -415,7 +416,7 @@ impl TrialSpec {
     fn on(&self, file: &File, hog: Option<u32>) -> io::Result<Result<Trial, Rejection>> {
         let (len, ps) = (self.len, self.page_size.0 as usize);
         let pages = (len / ps) as u64;
-        let cold = resident(file, len, ps)?;
+        let cold = resident(file, len)?;
         if cold > 0 {
             return Ok(Err(Rejection {
                 warm: self.warm,
@@ -437,7 +438,7 @@ impl TrialSpec {
             Warm::Rdadvise => advise_all(file, len),
         });
         warmed?;
-        let resident_before_touch = map.resident_pages(ps)? as u64;
+        let resident_before_touch = map.resident_pages()? as u64;
         let (touch_ns, touch_faults, correct) =
             pass(|| check_pages(&map, self.page_size, self.seed));
         let warm_to_touch_ns = u64::try_from(window.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -446,20 +447,20 @@ impl TrialSpec {
                 "file read back {correct} of {pages} pages correctly"
             )));
         }
-        let (mincore_ns, resident_after_touch) = timed(|| map.resident_pages(ps));
+        let (mincore_ns, resident_after_touch) = timed(|| map.resident_pages());
         let resident_after_touch = resident_after_touch? as u64;
         let before_evict = SystemMemory::read()?;
         let (kept, evict_ns, now, settled) = release::release(
             || match self.evict {
                 Evict::None => Ok(Some(map)),
-                Evict::Dontneed => map.advise(sys::MADV_DONTNEED).map(|()| Some(map)),
+                Evict::Dontneed => map.advise(MADV_DONTNEED).map(|()| Some(map)),
                 Evict::Munmap => map.unmap().map(|()| None),
-                Evict::MsInvalidate => map.invalidate().map(|()| Some(map)),
+                Evict::MsInvalidate => map.invalidate(0..map.len()).map(|()| Some(map)),
             },
             || {
                 Ok(Point {
                     system: SystemMemory::read()?,
-                    resident: resident(file, len, ps)?,
+                    resident: resident(file, len)?,
                 })
             },
         )?;
@@ -490,9 +491,9 @@ impl TrialSpec {
 
 /// Pages of the file's first `len` bytes that `mincore` reports resident, through a fresh
 /// mapping so it works after the trial's own mapping is gone.
-fn resident(file: &File, len: usize, page_size: usize) -> io::Result<u64> {
+fn resident(file: &File, len: usize) -> io::Result<u64> {
     let map = FileMap::map(file, len)?;
-    let pages = map.resident_pages(page_size)? as u64;
+    let pages = map.resident_pages()? as u64;
     map.unmap()?;
     Ok(pages)
 }

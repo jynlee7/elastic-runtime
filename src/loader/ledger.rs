@@ -17,19 +17,12 @@ use std::fmt;
 use std::ops::Range;
 use std::time::Duration;
 
+use crate::gguf::TensorId;
+
 use super::policy::ResidencyPolicy;
 use super::trace::{TraceEvent, TraceKind, TraceSink};
 
 pub const PAGE_SIZE: u64 = 16 * 1024;
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct TensorId(pub u32);
-
-impl TensorId {
-    fn ix(self) -> usize {
-        self.0 as usize
-    }
-}
 
 /// A run of whole 16 KiB pages, counted from the start of the file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -251,11 +244,11 @@ fn normalize(mut runs: Vec<PageRun>) -> Vec<PageRun> {
 
 impl Core {
     fn slot(&self, id: TensorId) -> &Slot {
-        &self.slots[id.ix()]
+        &self.slots[id.index()]
     }
 
     fn charge(&mut self, id: TensorId) {
-        for p in self.slots[id.ix()].span.clone() {
+        for p in self.slots[id.index()].span.clone() {
             let refs = &mut self.page_refs[p as usize];
             if *refs == 0 {
                 self.charged_pages += 1;
@@ -267,7 +260,7 @@ impl Core {
     /// Drops the tensor's refs and returns the pages whose count reached 0.
     fn uncharge(&mut self, id: TensorId) -> Vec<PageRun> {
         let mut freed = Vec::new();
-        for p in self.slots[id.ix()].span.clone() {
+        for p in self.slots[id.index()].span.clone() {
             let refs = &mut self.page_refs[p as usize];
             *refs -= 1;
             if *refs == 0 {
@@ -279,7 +272,7 @@ impl Core {
     }
 
     fn hold(&mut self, id: TensorId) {
-        for p in self.slots[id.ix()].span.clone() {
+        for p in self.slots[id.index()].span.clone() {
             let refs = &mut self.hold_refs[p as usize];
             if *refs == 0 {
                 self.held_pages += 1;
@@ -289,7 +282,7 @@ impl Core {
     }
 
     fn release(&mut self, id: TensorId) {
-        for p in self.slots[id.ix()].span.clone() {
+        for p in self.slots[id.index()].span.clone() {
             let refs = &mut self.hold_refs[p as usize];
             *refs -= 1;
             if *refs == 0 {
@@ -472,13 +465,13 @@ impl Residency {
     ) -> Result<Access, AdmitError> {
         match (self.core.slot(id).state, intent) {
             (TensorState::Resident { pins }, Intent::Pin) => {
-                self.core.slots[id.ix()].state = TensorState::Resident { pins: pins + 1 };
+                self.core.slots[id.index()].state = TensorState::Resident { pins: pins + 1 };
                 if pins == 0 {
                     self.core.hold(id);
                 }
                 self.policy.on_access(id, true, at);
                 self.trace(at, id, TraceKind::Hit);
-                let rewarm = std::mem::take(&mut self.core.slots[id.ix()].stolen);
+                let rewarm = std::mem::take(&mut self.core.slots[id.index()].stolen);
                 Ok(Access::Hit { rewarm })
             }
             (TensorState::Warming { .. }, Intent::Pin) => Ok(Access::Wait),
@@ -505,7 +498,7 @@ impl Residency {
         // and is not invalidated only to be read again.
         self.core.charge(id);
         self.core.hold(id);
-        self.core.slots[id.ix()].state = TensorState::Warming {
+        self.core.slots[id.index()].state = TensorState::Warming {
             pin: intent == Intent::Pin,
         };
         let evict = self.enforce(at);
@@ -522,7 +515,7 @@ impl Residency {
         let TensorState::Warming { pin } = self.core.slot(id).state else {
             panic!("warmed({}) on a tensor that is not warming", id.0);
         };
-        self.core.slots[id.ix()].state = TensorState::Resident {
+        self.core.slots[id.index()].state = TensorState::Resident {
             pins: u32::from(pin),
         };
         if !pin {
@@ -539,7 +532,7 @@ impl Residency {
             id.0
         );
         self.core.release(id);
-        self.core.slots[id.ix()].state = TensorState::Cold;
+        self.core.slots[id.index()].state = TensorState::Cold;
         let mut freed = self.core.uncharge(id);
         freed.extend(self.enforce(at));
         normalize(freed)
@@ -551,7 +544,7 @@ impl Residency {
         let TensorState::Resident { pins: pins @ 1.. } = self.core.slot(id).state else {
             panic!("unpin({}) on a tensor that is not pinned", id.0);
         };
-        self.core.slots[id.ix()].state = TensorState::Resident { pins: pins - 1 };
+        self.core.slots[id.index()].state = TensorState::Resident { pins: pins - 1 };
         if pins == 1 {
             self.core.release(id);
         }
@@ -576,7 +569,7 @@ impl Residency {
     /// An audit found `run` missing from core although the tensor is charged. The ledger keeps
     /// charging it. The next pinning `admit` returns the gap as `rewarm`.
     pub fn stolen(&mut self, id: TensorId, run: PageRun, at: Duration) {
-        let slot = &mut self.core.slots[id.ix()];
+        let slot = &mut self.core.slots[id.index()];
         if !matches!(slot.state, TensorState::Resident { .. }) {
             return;
         }
@@ -617,7 +610,7 @@ impl Residency {
 
     fn evict(&mut self, id: TensorId, at: Duration) -> Vec<PageRun> {
         debug_assert!(self.core.is_evictable(id));
-        let slot = &mut self.core.slots[id.ix()];
+        let slot = &mut self.core.slots[id.index()];
         slot.state = TensorState::Cold;
         slot.stolen.clear();
         self.policy.on_evict(id);

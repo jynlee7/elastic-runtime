@@ -1,6 +1,6 @@
 //! Access trace: what the ledger did, in lock order. Stage 4 learns over these records.
 
-use super::ledger::TensorId;
+use crate::gguf::TensorId;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
