@@ -348,6 +348,47 @@ fn audit_finds_pages_the_kernel_took_and_the_next_get_reads_them_back() {
 }
 
 #[test]
+fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
+    // The audit found the first MiB of a resident tensor missing. Thread A's get took those pages
+    // from the ledger to read them back and has not yet. Were thread B's get of the same tensor
+    // admitted now, it would return a guard whose first MiB is not in RAM, and read it by page
+    // faults. B must instead wait for A's read.
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let id = fx.index.by_name("blk.3.attn_q.weight").unwrap();
+    drop(loader.get(id).unwrap());
+    let first = (fx.index.get(id).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    loader.map.invalidate(first..first + MIB as usize).unwrap();
+    assert!(loader.audit().unwrap().stolen.0 >= MIB - PAGE_SIZE);
+
+    let loader = &loader;
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| {
+        let Admitted::Hit { rewarm } = loader.admit(id, Intent::Pin).unwrap() else {
+            panic!("the tensor is resident");
+        };
+        let guard = loader.guard(id);
+        assert!(!rewarm.is_empty(), "the get takes the stolen pages");
+        scope.spawn(move || {
+            let _guard = loader.get(id).unwrap();
+            // Probe before reading any bytes: a read through the mapping would fault pages in.
+            tx.send(loader.audit().unwrap().stolen.0).unwrap();
+        });
+        if let Ok(stolen) = rx.recv_timeout(Duration::from_millis(200)) {
+            panic!(
+                "a second get returned with {stolen} bytes of the tensor out of RAM, before the \
+                 first get read them back"
+            );
+        }
+        for run in rewarm {
+            loader.read_pages(run).unwrap();
+        }
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), 0);
+        drop(guard);
+    });
+}
+
+#[test]
 fn the_trace_goes_to_a_file_as_fixed_records() {
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
