@@ -1,0 +1,188 @@
+//! The runtime on a synthetic model of sixteen 4 MiB tensors. None starts on a page boundary, so
+//! each touches 257 pages.
+
+use std::{fs, os::unix::fs::symlink, thread, time::Duration};
+
+use serde_json::Value;
+
+use super::*;
+use crate::{
+    gguf::{
+        GgmlType,
+        testutil::{GgufBuilder, TempFile},
+    },
+    loader::{ledger::PAGE_SIZE, policy::Lru, tensor_pages},
+};
+
+const MIB: u64 = 1 << 20;
+const FULL: Bytes = Bytes(64 * MIB);
+const FLOOR: Bytes = Bytes(8 * MIB);
+
+fn model() -> TempFile {
+    let mut model = GgufBuilder::new();
+    for i in 0..16 {
+        model = model.tensor(&format!("blk.{i}.w"), GgmlType::F32, &[1024, 1024]);
+    }
+    TempFile::with_bytes(&model.build()).unwrap()
+}
+
+fn open(model: &TempFile, budget: Bytes) -> Loader {
+    Loader::open(model.path(), Budget(budget), Box::new(Lru::new())).unwrap()
+}
+
+fn options(hold: bool) -> Options {
+    Options {
+        config: Config {
+            full: FULL,
+            floor: FLOOR,
+            grace: Duration::from_secs(10),
+            pressure_grace: Duration::from_secs(60),
+            shrink_deadline: Duration::from_secs(1),
+        },
+        hold,
+        paused: false,
+    }
+}
+
+fn lines(path: &std::path::Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn states(lines: &[Value]) -> Vec<&Value> {
+    lines.iter().filter(|l| l["line"] == "state").collect()
+}
+
+fn wait_for_passes(counters: &HoldCounters, passes: u64) {
+    while counters.snapshot().passes < passes {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn the_hold_client_stops_missing_once_its_set_is_resident() {
+    let model = model();
+    // Two tensors' bytes fit 8 MiB, but their pages take 513 of its 512.
+    let loader = open(&model, FLOOR);
+    let first = loader.index().iter().next().unwrap().1;
+    assert_eq!(first.len.0, 4 * MIB);
+    assert_eq!(tensor_pages(first), 4 * MIB / PAGE_SIZE + 1);
+
+    let (counters, quit) = (HoldCounters::default(), AtomicBool::new(false));
+    thread::scope(|scope| {
+        scope.spawn(|| counters.run(&loader, &quit));
+        wait_for_passes(&counters, 1);
+        let cold = counters.snapshot().misses;
+        wait_for_passes(&counters, 6);
+        quit.store(true, Relaxed);
+        let after = counters.snapshot();
+        assert_eq!(after.misses, cold, "{after:?}");
+        assert!(after.hits > 0, "{after:?}");
+    });
+}
+
+#[test]
+fn a_grow_is_published_as_warming_before_the_warmer_starts() {
+    let model = model();
+    let loader = open(&model, FULL);
+    let events = TempFile::with_bytes(b"").unwrap();
+    let mut log = EventLog::create(Some(events.path()), model.path()).unwrap();
+    let options = options(false);
+    let (warmer, counters) = (Warmer::default(), HoldCounters::default());
+    // No warmer thread runs yet, so every job sent stays queued.
+    let (warm, requests) = mpsc::channel();
+    let mut control = Control {
+        loader: &loader,
+        options: &options,
+        log: &mut log,
+        warmer: &warmer,
+        counters: &counters,
+        warm: Some(warm),
+        controller: Controller::new(options.config),
+        seq: 0,
+        last_resize: None,
+        state: None,
+        hold: HoldStats::default(),
+    };
+    let now = Instant::now();
+    control
+        .step(now, Input::Pressure(PressureLevel::Critical))
+        .unwrap();
+    control.step(now, Input::Pause(true)).unwrap();
+
+    control.stop_warmer();
+    warmer.run(&loader, &requests);
+    control.refresh().unwrap();
+
+    let lines = lines(events.path());
+    let states = states(&lines);
+    let grown = states
+        .iter()
+        .position(|s| s["last_resize"]["to"] == FULL.0)
+        .expect("a grow");
+    assert_eq!(states[grown]["warming"], true, "{}", states[grown]);
+    assert_eq!(states.last().unwrap()["warming"], false);
+}
+
+#[test]
+fn the_last_lines_are_the_final_state_after_the_warmer_stops_then_the_hold_counters() {
+    let model = model();
+    let loader = open(&model, FULL);
+    let events = TempFile::with_bytes(b"").unwrap();
+    let mut log = EventLog::create(Some(events.path()), model.path()).unwrap();
+    let (tx, inputs) = mpsc::channel();
+    tx.send(Msg::Pressure(PressureLevel::Critical)).unwrap();
+    // The grow queues a warm pass that is still running when the inputs disconnect.
+    tx.send(Msg::Pause(true)).unwrap();
+    drop(tx);
+    run(
+        &loader,
+        &options(true),
+        &inputs,
+        &mut log,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+
+    let lines = lines(events.path());
+    let [.., state, hold] = lines.as_slice() else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(hold["line"], "hold");
+    assert_eq!(state["line"], "state");
+    assert_eq!(state["warming"], false, "{state}");
+    // Nothing touches the ledger after the final state.
+    assert_eq!(state["charged"], loader.usage().charged, "{state}");
+}
+
+#[test]
+fn the_events_file_may_not_be_the_model_under_any_name() {
+    let model = model();
+    let before = fs::read(model.path()).unwrap();
+    // A unique name to put the links beside.
+    let dir = TempFile::with_bytes(b"").unwrap();
+    let soft = dir.path().with_extension("soft");
+    let hard = dir.path().with_extension("hard");
+    symlink(model.path(), &soft).unwrap();
+    fs::hard_link(model.path(), &hard).unwrap();
+
+    for path in [model.path(), soft.as_path(), hard.as_path()] {
+        let error = EventLog::create(Some(path), model.path()).err();
+        assert_eq!(
+            error.map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidInput),
+            "{}",
+            path.display()
+        );
+    }
+    assert_eq!(fs::read(model.path()).unwrap(), before);
+
+    // Another file is truncated as before.
+    let other = TempFile::with_bytes(b"old line\n").unwrap();
+    EventLog::create(Some(other.path()), model.path()).unwrap();
+    assert_eq!(fs::read(other.path()).unwrap(), b"");
+    let _ = (fs::remove_file(soft), fs::remove_file(hard));
+}

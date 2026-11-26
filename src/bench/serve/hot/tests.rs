@@ -36,7 +36,7 @@ fn the_hot_set_is_first_fit_in_file_order() {
     assert!(!set.is_empty());
     let used: u64 = set
         .iter()
-        .map(|&i| pages_of(&tensors[i].1) * PAGE_SIZE)
+        .map(|&i| tensor_pages(&tensors[i].1) * PAGE_SIZE)
         .sum();
     assert!(used <= 4 * MIB);
     assert_eq!(hot_set(&tensors, u64::MAX).len(), tensors.len());

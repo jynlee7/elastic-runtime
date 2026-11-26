@@ -80,7 +80,7 @@ impl GameRules {
     }
 }
 
-fn unix_seconds<S: Serializer>(at: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn unix_seconds<S: Serializer>(at: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
     let secs = at
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

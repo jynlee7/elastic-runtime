@@ -1,5 +1,9 @@
-//! Stage 3 elastic resizing: decides the runtime's memory budget as games start and quit.
+//! Stage 3 elastic resizing: decides the runtime's memory budget as games start and quit, and
+//! runs the process that applies it.
 
 mod controller;
+pub mod runtime;
+pub mod script;
+pub mod signal;
 
 pub use controller::{Cause, Config, Controller, Input, Step, Target};

@@ -28,6 +28,7 @@ use crate::loader::{
     self, Budget, LoadError, Loader, Paths,
     policy::Lru,
     sys::{FileMap, page_size},
+    tensor_pages,
     trace::{TraceKind, TraceSink},
 };
 use crate::stats::{Bytes, SystemMemory, self_footprint};
@@ -338,11 +339,6 @@ pub(crate) fn hash(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
-fn pages_of(t: &TensorInfo) -> u64 {
-    let page = page_size() as u64;
-    (t.offset + t.len.0).div_ceil(page) - t.offset / page
-}
-
 /// Invalidates the file's cached pages, then reads every tensor with `F_NOCACHE` and hashes it.
 fn reference(path: &Path, tensors: &[(TensorId, TensorInfo)]) -> io::Result<(Reference, Vec<u64>)> {
     let file = File::open(path)?;
@@ -487,7 +483,7 @@ pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result
             pass.get_ns += nanos(got - start);
             drop(guard);
             pass.major_faults += major;
-            pass.pages_touched += pages_of(t);
+            pass.pages_touched += tensor_pages(t);
             if digest != expected[i] {
                 pass.mismatches.push(t.name.clone());
             }

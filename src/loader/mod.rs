@@ -62,7 +62,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::gguf::{self, GgufError, ModelIndex, TensorId};
+use crate::gguf::{self, GgufError, ModelIndex, TensorId, TensorInfo};
 use crate::stats::Bytes;
 
 use ledger::{
@@ -74,6 +74,32 @@ use trace::TraceSink;
 
 /// The largest single `pread`, and the size of a read's bounce buffer.
 const CHUNK: usize = 8 << 20;
+
+/// The pages `t` touches, which is what the ledger charges for it alone. A tensor that does not
+/// start on a page boundary can touch one page more than its length needs.
+pub fn tensor_pages(t: &TensorInfo) -> u64 {
+    let pages = TensorSpec::from_byte_range(t.offset..t.offset + t.len.0, None).pages;
+    pages.end - pages.start
+}
+
+/// The tensors that fit `budget` bytes, taken first-fit in the order given, each charged
+/// [`tensor_pages`]. Neighbours may share a page, so the set's distinct pages are at most that sum
+/// and the whole set can be resident at once.
+pub fn hot_set<'a, K>(
+    tensors: impl IntoIterator<Item = (K, &'a TensorInfo)>,
+    budget: u64,
+) -> Vec<K> {
+    let mut left = budget / PAGE_SIZE;
+    let mut set = Vec::new();
+    for (key, t) in tensors {
+        let need = tensor_pages(t);
+        if need <= left {
+            left -= need;
+            set.push(key);
+        }
+    }
+    set
+}
 
 /// How many bytes of the file the loader may hold in RAM, rounded down to whole pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +400,11 @@ impl Loader {
             met_deadline,
             took: started.elapsed(),
         })
+    }
+
+    /// Whether the tensor is resident, so a `get` of it needs no read. No syscalls.
+    pub fn is_resident(&self, id: TensorId) -> bool {
+        matches!(self.lock().ledger.state(id), TensorState::Resident { .. })
     }
 
     /// The ledger's numbers. No syscalls.

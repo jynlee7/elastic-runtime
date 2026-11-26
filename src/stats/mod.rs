@@ -7,7 +7,7 @@ mod sys;
 
 use std::io;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub use sys::Result;
 
@@ -28,7 +28,7 @@ impl Pages {
 }
 
 /// The kernel's memory pressure level (`kern.memorystatus_vm_pressure_level`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PressureLevel {
     Normal,

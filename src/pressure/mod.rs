@@ -34,7 +34,7 @@ fn decode_mask(mask: usize) -> Option<PressureLevel> {
 /// Pressure events, oldest first. Iterating blocks until the next event.
 pub struct Subscription {
     events: Receiver<PressureEvent>,
-    _source: sys::Source,
+    _listener: Listener,
 }
 
 impl Subscription {
@@ -57,6 +57,11 @@ impl Iterator for Subscription {
     }
 }
 
+/// A running [`subscribe_with`]. Dropping it cancels delivery.
+pub struct Listener {
+    _source: sys::Source,
+}
+
 /// Starts listening. The first event is the level at subscribe time, so a consumer knows its
 /// starting state; later events are transitions reported by the kernel.
 ///
@@ -65,25 +70,32 @@ impl Iterator for Subscription {
 /// give back sees only the first event.
 pub fn subscribe() -> io::Result<Subscription> {
     let (tx, events) = mpsc::channel();
-    let now = SystemMemory::read()?.pressure;
-    tx.send(PressureEvent {
-        at: SystemTime::now(),
-        level: now,
+    let listener = subscribe_with(move |event| {
+        // The receiver is gone once the subscription drops; the cancel is already in flight.
+        let _ = tx.send(event);
+    })?;
+    Ok(Subscription {
+        events,
+        _listener: listener,
     })
-    .expect("receiver is alive");
+}
+
+/// [`subscribe`] with a callback. `f` gets the current level on the calling thread before this
+/// returns, then each transition on a dispatch queue.
+pub fn subscribe_with(mut f: impl FnMut(PressureEvent) + Send + 'static) -> io::Result<Listener> {
+    f(PressureEvent {
+        at: SystemTime::now(),
+        level: SystemMemory::read()?.pressure,
+    });
     let source = sys::Source::new(move |mask| {
         if let Some(level) = decode_mask(mask) {
-            // The receiver is gone once the subscription drops; the cancel is already in flight.
-            let _ = tx.send(PressureEvent {
+            f(PressureEvent {
                 at: SystemTime::now(),
                 level,
             });
         }
     })?;
-    Ok(Subscription {
-        events,
-        _source: source,
-    })
+    Ok(Listener { _source: source })
 }
 
 #[cfg(test)]

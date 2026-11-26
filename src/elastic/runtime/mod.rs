@@ -1,0 +1,247 @@
+//! The runtime process: one control thread owns the [`Controller`] and is the only caller of
+//! [`Loader::set_budget`], and every input reaches it through one channel.
+//!
+//! The watcher, the pressure listener and the stage 5 socket all send [`Msg`]. A warmer thread
+//! refills the budget after a grow, and with `hold` a client thread keeps reading the model.
+
+mod events;
+mod hold;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    io,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+pub use events::{EventLine, EventLog, HoldStats, ResizeRecord, RuntimeState};
+use hold::{HoldCounters, Warmer};
+
+use super::{Config, Controller, Input};
+use crate::{
+    launches::AppsChanged,
+    loader::{Budget, Loader},
+    stats::{self, Bytes, PressureLevel},
+};
+
+/// The longest the control thread sleeps, so it sees `stop` promptly.
+const POLL: Duration = Duration::from_millis(50);
+/// How often the control thread refreshes the state and the hold counters.
+const REFRESH: Duration = Duration::from_secs(1);
+
+pub enum Msg {
+    Apps(AppsChanged),
+    Pressure(PressureLevel),
+    Pause(bool),
+}
+
+pub struct Options {
+    pub config: Config,
+    /// Run the hold client.
+    pub hold: bool,
+    /// Start with the controller paused.
+    pub paused: bool,
+}
+
+/// Runs until `stop` is set or `inputs` disconnects, stops the hold client and the warmer, then
+/// writes the final state and hold lines.
+/// The loader must already be open with budget `options.config.full`.
+pub fn run(
+    loader: &Loader,
+    options: &Options,
+    inputs: &Receiver<Msg>,
+    log: &mut EventLog,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    let (warmer, counters) = (&Warmer::default(), &HoldCounters::default());
+    let quit = &AtomicBool::new(false);
+    let (warm, requests) = mpsc::channel();
+    thread::scope(|scope| {
+        let warming = scope.spawn(move || warmer.run(loader, &requests));
+        let hold = options
+            .hold
+            .then(|| scope.spawn(move || counters.run(loader, quit)));
+        let mut control = Control {
+            loader,
+            options,
+            log,
+            warmer,
+            counters,
+            warm: Some(warm),
+            controller: Controller::new(options.config),
+            seq: 0,
+            last_resize: None,
+            state: None,
+            hold: HoldStats::default(),
+        };
+        let result = control.run(inputs, stop);
+        quit.store(true, Relaxed);
+        if let Some(hold) = hold {
+            // The final counters are read only after the client's last increment.
+            hold.join().expect("hold client panicked");
+        }
+        control.stop_warmer();
+        warming.join().expect("warmer panicked");
+        result.and_then(|()| control.finish())
+    })
+}
+
+struct Control<'a> {
+    loader: &'a Loader,
+    options: &'a Options,
+    log: &'a mut EventLog,
+    warmer: &'a Warmer,
+    counters: &'a HoldCounters,
+    /// `None` once the warmer is told to stop.
+    warm: Option<mpsc::Sender<u64>>,
+    controller: Controller,
+    seq: u64,
+    last_resize: Option<ResizeRecord>,
+    /// The last state written.
+    state: Option<RuntimeState>,
+    hold: HoldStats,
+}
+
+impl Control<'_> {
+    fn run(&mut self, inputs: &Receiver<Msg>, stop: &AtomicBool) -> io::Result<()> {
+        self.request_warm();
+        let mut wake = None;
+        if self.options.paused {
+            wake = self.step(Instant::now(), Input::Pause(true))?;
+        }
+        self.refresh()?;
+        let mut refreshed = Instant::now();
+        while !stop.load(Relaxed) {
+            let now = Instant::now();
+            let until_wake = wake.map_or(POLL, |at: Instant| at.saturating_duration_since(now));
+            match inputs.recv_timeout(until_wake.min(POLL)) {
+                Ok(msg) => wake = self.handle(msg)?,
+                Err(RecvTimeoutError::Timeout) => {
+                    if wake.is_some_and(|at| at <= Instant::now()) {
+                        wake = self.step(Instant::now(), Input::Tick)?;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if refreshed.elapsed() >= REFRESH {
+                self.refresh()?;
+                refreshed = Instant::now();
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends a warm pass at its next tensor and drops the sender, so the warmer returns.
+    fn stop_warmer(&mut self) {
+        self.warmer.generation.fetch_add(1, Relaxed);
+        self.warm = None;
+    }
+
+    fn request_warm(&self) {
+        if let Some(warm) = &self.warm {
+            self.warmer.request(warm);
+        }
+    }
+
+    /// Writes the final state even if unchanged, then the final hold line. Call it after the
+    /// warmer and the hold client have stopped, so neither changes what it reports.
+    fn finish(&mut self) -> io::Result<()> {
+        self.write_state(true)?;
+        if self.options.hold {
+            self.log.write(&EventLine::Hold(self.counters.snapshot()))?;
+        }
+        Ok(())
+    }
+
+    fn handle(&mut self, msg: Msg) -> io::Result<Option<Instant>> {
+        let input = match msg {
+            Msg::Apps(changed) => {
+                for event in &changed.events {
+                    self.log.write(&EventLine::App(event))?;
+                }
+                Input::Apps(changed)
+            }
+            Msg::Pressure(level) => Input::Pressure(level),
+            Msg::Pause(paused) => Input::Pause(paused),
+        };
+        self.step(Instant::now(), input)
+    }
+
+    /// Steps the controller and applies its resize. Returns when it wants a `Tick`.
+    fn step(&mut self, now: Instant, input: Input) -> io::Result<Option<Instant>> {
+        let step = self.controller.step(now, input);
+        if let Some(target) = step.resize {
+            // Stops a warm pass at its next tensor, so it does not read into the new budget.
+            self.warmer.generation.fetch_add(1, Relaxed);
+            let from = Bytes(self.loader.usage().budget);
+            let at = SystemTime::now();
+            let resize = self
+                .loader
+                .set_budget(Budget(target.budget), target.deadline)
+                .map_err(io::Error::other)?;
+            self.last_resize = Some(ResizeRecord {
+                at,
+                from,
+                to: target.budget,
+                cause: target.cause,
+                took_ms: u64::try_from(resize.took.as_millis()).unwrap_or(u64::MAX),
+                met_deadline: resize.met_deadline,
+                still_pinned: resize.still_pinned,
+            });
+            if target.budget > from {
+                self.request_warm();
+            }
+            self.refresh()?;
+        }
+        Ok(step.wake_at)
+    }
+
+    /// Rebuilds the state and the hold counters, and writes each that changed.
+    fn refresh(&mut self) -> io::Result<()> {
+        self.write_state(false)?;
+        let hold = self.counters.snapshot();
+        if self.options.hold && hold != self.hold {
+            self.log.write(&EventLine::Hold(hold))?;
+            self.hold = hold;
+        }
+        Ok(())
+    }
+
+    /// Writes the state if it changed since the last one written, or always with `force`.
+    fn write_state(&mut self, force: bool) -> io::Result<()> {
+        let usage = self.loader.usage();
+        let config = &self.options.config;
+        let mut state = RuntimeState {
+            seq: self.seq,
+            at: SystemTime::now(),
+            budget: Bytes(usage.budget),
+            full: config.full,
+            floor: config.floor,
+            charged: Bytes(usage.charged),
+            pinned: Bytes(usage.pinned),
+            footprint: stats::self_footprint().unwrap_or_default(),
+            pressure: self.controller.pressure(),
+            paused: self.controller.paused(),
+            games: self
+                .controller
+                .games()
+                .iter()
+                .map(|app| app.name.clone())
+                .collect(),
+            last_resize: self.last_resize.clone(),
+            warming: self.warmer.warming(),
+        };
+        if force || self.state.as_ref().is_none_or(|last| state.differs(last)) {
+            self.seq += 1;
+            state.seq = self.seq;
+            self.log.write(&EventLine::State(&state))?;
+            self.state = Some(state);
+        }
+        Ok(())
+    }
+}
