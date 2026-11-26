@@ -276,6 +276,23 @@ impl FileMap {
         Mapping::mmap(len, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd()).map(Self)
     }
 
+    /// The mapped bytes in `range`. Pages the kernel dropped refault from the file on access.
+    pub fn bytes(&self, range: Range<usize>) -> &[u8] {
+        assert!(
+            range.start <= range.end && range.end <= self.0.len,
+            "range {range:?} is outside a mapping of {} bytes",
+            self.0.len
+        );
+        // SAFETY: the range is inside a live PROT_READ mapping that outlives `&self`, and the
+        // file is not modified while mapped (see the type's contract).
+        unsafe {
+            std::slice::from_raw_parts(
+                self.0.addr.as_ptr().cast::<u8>().add(range.start),
+                range.len(),
+            )
+        }
+    }
+
     pub fn unmap(self) -> io::Result<()> {
         self.0.unmap()
     }
@@ -285,5 +302,17 @@ impl Deref for FileMap {
     type Target = Mapping;
     fn deref(&self) -> &Mapping {
         &self.0
+    }
+}
+
+/// Turns kernel read-ahead on or off for reads through `file` (`F_RDAHEAD`). Off, a buffered
+/// `pread` caches only the bytes it was asked for. On, sequential reads pull in about 4 MiB past
+/// the end of the range, which the ledger does not charge.
+pub fn set_readahead(file: &File, on: bool) -> io::Result<()> {
+    // SAFETY: plain fcntl on a valid descriptor.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_RDAHEAD, i32::from(on)) } == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }

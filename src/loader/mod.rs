@@ -1,7 +1,606 @@
-//! Stage 2 streaming loader. This PR holds the pure parts: the residency ledger, the policy
-//! trait with `Lru`, and the trace format. Nothing here makes a syscall.
+//! Stage 2 streaming loader: serves the tensors of a GGUF file larger than the memory budget while
+//! the file's bytes in RAM stay under that budget, as the kernel's `mincore` reports them.
+//!
+//! The file is mapped once, read-only. A cold tensor is warmed into the buffer cache with buffered
+//! `pread`s and read through the mapping. A tensor is evicted with `msync(MS_INVALIDATE)`, which
+//! drops its clean pages at once. The [`ledger`] decides which tensors to warm and which page runs
+//! to invalidate; this module does the I/O it asks for.
+//!
+//! # Locking
+//!
+//! One mutex guards the ledger. `pread` and `msync` never run under it.
+//!
+//! The ledger hands out runs to invalidate at the moment it uncharges them. Between that and the
+//! `msync` finishing, those pages are still in RAM but no longer charged. The loader counts such
+//! invalidations in flight (`State::invalidating`) and does not start a cold admission while any is
+//! pending. That one rule gives two guarantees:
+//!
+//! - No `admit` can race onto pages being invalidated. A page in a run being invalidated has no
+//!   tensor on it, and only a cold admission can put one there. Resident and warming tensors are
+//!   charged, so their pages are never in such a run, and a hit takes no new pages.
+//! - In-core bytes never exceed what the ledger charged when the oldest pending invalidation was
+//!   handed out. Nothing charges more until they finish, and each pending page left the charge
+//!   when it entered the pending set. The budget therefore holds at every instant, not only once
+//!   the `msync` calls return. A shrink is the one exception: it lowers the budget first and RAM
+//!   follows within the `msync`, which [`Resize::met_deadline`] reports.
+//!
+//! What this buys over invalidating under the lock: hits, unpins, [`Loader::usage`] and the
+//! snapshot half of [`Loader::audit`] never wait behind an `msync` (69–110 ms per GiB measured, so
+//! about 0.3–0.4 s for a 4 GiB shrink). A cold `get` still waits, which the budget requires.
+//!
+//! Prefetch has no warmer thread yet. [`Loader::prefetch`] warms on the calling thread, and
+//! [`Loader::get`] does not ask the policy for block siblings. Stage 4 adds both with the learned
+//! policy.
 
 pub mod ledger;
 pub mod policy;
 pub(crate) mod sys;
 pub mod trace;
+
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::fs::File;
+use std::io;
+use std::ops::{Deref, Range};
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::gguf::{self, GgufError, ModelIndex, TensorId};
+use crate::stats::Bytes;
+
+use ledger::{
+    Access, AdmitError, Intent, PAGE_SIZE, PageRun, Residency, TensorSpec, TensorState, Usage,
+};
+use policy::ResidencyPolicy;
+use sys::FileMap;
+use trace::TraceSink;
+
+/// The largest single `pread`, and the size of a read's bounce buffer.
+const CHUNK: usize = 8 << 20;
+
+/// How many bytes of the file the loader may hold in RAM, rounded down to whole pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget(pub Bytes);
+
+#[derive(Debug)]
+pub enum LoadError {
+    /// One tensor is bigger than the whole budget.
+    TooLarge {
+        tensor: TensorId,
+        len: Bytes,
+        budget: Bytes,
+    },
+    /// Pinned and warming tensors leave no room for it. Nothing changed.
+    Pinned {
+        need: Bytes,
+        pinned: Bytes,
+        budget: Bytes,
+    },
+    Io(io::Error),
+    Format(GgufError),
+}
+
+impl From<AdmitError> for LoadError {
+    fn from(e: AdmitError) -> Self {
+        match e {
+            AdmitError::TooLarge {
+                tensor,
+                len,
+                budget,
+            } => Self::TooLarge {
+                tensor,
+                len: Bytes(len),
+                budget: Bytes(budget),
+            },
+            AdmitError::Pinned {
+                need,
+                pinned,
+                budget,
+            } => Self::Pinned {
+                need: Bytes(need),
+                pinned: Bytes(pinned),
+                budget: Bytes(budget),
+            },
+        }
+    }
+}
+
+impl From<io::Error> for LoadError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+impl From<GgufError> for LoadError {
+    fn from(e: GgufError) -> Self {
+        Self::Format(e)
+    }
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge {
+                tensor,
+                len,
+                budget,
+            } => write!(
+                f,
+                "tensor {} is {} bytes, over the {} byte budget",
+                tensor.0, len.0, budget.0
+            ),
+            Self::Pinned {
+                need,
+                pinned,
+                budget,
+            } => write!(
+                f,
+                "need {} bytes but {} are pinned in a {} byte budget",
+                need.0, pinned.0, budget.0
+            ),
+            Self::Io(e) => write!(f, "io error: {e}"),
+            Self::Format(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::Format(e) => Some(e),
+            Self::TooLarge { .. } | Self::Pinned { .. } => None,
+        }
+    }
+}
+
+/// The outcome of [`Loader::set_budget`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resize {
+    /// Bytes charged once the shrink's invalidations finished.
+    pub charged_after: Bytes,
+    /// How far `charged_after` still exceeds the new budget: pinned and warming bytes, each
+    /// evicted when its guard drops or its read finishes.
+    pub still_pinned: Bytes,
+    /// Whether the invalidations finished by the deadline.
+    pub met_deadline: bool,
+    /// From the call to the last invalidation returning.
+    pub took: Duration,
+}
+
+/// What [`Loader::audit`] found by probing the resident tensors' pages with `mincore`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Audit {
+    /// Bytes the ledger charges, warming tensors included.
+    pub charged: Bytes,
+    /// Pages of resident tensors that are in RAM.
+    pub incore: Bytes,
+    /// Pages of resident tensors the kernel took. The ledger keeps charging them, and the next
+    /// `get` of the tensor reads them back with `pread`.
+    pub stolen: Bytes,
+}
+
+struct State {
+    ledger: Residency,
+    /// Invalidations handed out by the ledger and not yet finished by the I/O layer.
+    invalidating: usize,
+}
+
+pub struct Loader {
+    file: File,
+    /// Read-only, shared, and never remapped.
+    map: FileMap,
+    index: ModelIndex,
+    state: Mutex<State>,
+    /// Signalled when a warming tensor becomes resident or fails, and when an invalidation ends.
+    /// Waiters re-run their admission, so a spurious wakeup is harmless.
+    changed: Condvar,
+    opened: Instant,
+}
+
+impl Loader {
+    /// Parses and maps `path` and invalidates every page of it, so the first `get` of each tensor
+    /// starts cold without `purge` or root.
+    ///
+    /// The file must not be truncated or rewritten while the loader is open.
+    pub fn open(
+        path: &Path,
+        budget: Budget,
+        policy: Box<dyn ResidencyPolicy>,
+    ) -> Result<Self, LoadError> {
+        if sys::page_size() as u64 != PAGE_SIZE {
+            return Err(io::Error::other(format!(
+                "kernel page size is {} bytes; the ledger counts {PAGE_SIZE}-byte pages",
+                sys::page_size()
+            ))
+            .into());
+        }
+        let file = File::open(path)?;
+        let index = gguf::parse(&file)?;
+        // Read-ahead would cache about 4 MiB past each read, pages the ledger does not charge.
+        sys::set_readahead(&file, false)?;
+        let len = usize::try_from(index.file_len().0).map_err(io::Error::other)?;
+        let map = FileMap::map(&file, len)?;
+        map.invalidate(0..len)?;
+        let specs: Vec<TensorSpec> = index
+            .iter()
+            .map(|(_, t)| TensorSpec::from_byte_range(t.offset..t.offset + t.len.0, t.block()))
+            .collect();
+        let ledger = Residency::new(&specs, budget.0.0, policy);
+        Ok(Self {
+            file,
+            map,
+            index,
+            state: Mutex::new(State {
+                ledger,
+                invalidating: 0,
+            }),
+            changed: Condvar::new(),
+            opened: Instant::now(),
+        })
+    }
+
+    pub fn index(&self) -> &ModelIndex {
+        &self.index
+    }
+
+    /// Blocks until the tensor is in RAM, then returns its bytes, pinned until the guard drops.
+    /// Evicts unpinned tensors to make room. `id` must come from [`Loader::index`].
+    ///
+    /// Fails with `TooLarge` if the tensor alone exceeds the budget, and with `Pinned` if pinned
+    /// and warming tensors leave no room. A cold `get` also waits for any invalidation in flight.
+    pub fn get(&self, id: TensorId) -> Result<TensorGuard<'_>, LoadError> {
+        match self.admit(id, Intent::Pin)? {
+            Admitted::Hit { rewarm } => {
+                let guard = self.guard(id);
+                for run in rewarm {
+                    self.read_pages(run)?;
+                }
+                Ok(guard)
+            }
+            Admitted::Warm(reading) => {
+                Ok(reading.finish()?.expect("a pinning read returns its guard"))
+            }
+            Admitted::Skip => unreachable!("a pin is never skipped"),
+        }
+    }
+
+    /// Warms the tensor without pinning it, on the calling thread. Does nothing if it is resident,
+    /// warming, or does not fit, or while an invalidation is in flight.
+    pub fn prefetch(&self, id: TensorId) -> Result<(), LoadError> {
+        if let Admitted::Warm(reading) = self.admit(id, Intent::Prefetch)? {
+            reading.finish()?;
+        }
+        Ok(())
+    }
+
+    /// Sets the budget. Shrinking evicts unpinned tensors by policy and invalidates their pages
+    /// before returning. Pinned and warming tensors stay and are evicted as they unpin or finish.
+    pub fn set_budget(&self, budget: Budget, deadline: Instant) -> Result<Resize, LoadError> {
+        let started = Instant::now();
+        let (resize, invalidation) = {
+            let mut st = self.lock();
+            let mut resize = st.ledger.set_budget(budget.0.0, self.now());
+            let runs = std::mem::take(&mut resize.invalidate);
+            (resize, self.begin_invalidation(&mut st, runs))
+        };
+        if let Some(invalidation) = invalidation {
+            invalidation.run()?;
+        }
+        Ok(Resize {
+            charged_after: Bytes(resize.charged_after),
+            still_pinned: Bytes(resize.still_pinned),
+            met_deadline: Instant::now() <= deadline,
+            took: started.elapsed(),
+        })
+    }
+
+    /// The ledger's numbers. No syscalls.
+    pub fn usage(&self) -> Usage {
+        self.lock().ledger.usage()
+    }
+
+    /// Probes each resident tensor's pages with `mincore` and tells the ledger which charged pages
+    /// the kernel took, so the next `get` of that tensor reads them back. The cost is the resident
+    /// bytes, about 30–40 ms per GiB. Never call it per `get`.
+    pub fn audit(&self) -> io::Result<Audit> {
+        let (charged, resident) = {
+            let st = self.lock();
+            let view = st.ledger.view();
+            let resident: Vec<(TensorId, Range<u64>)> = (0..view.len() as u32)
+                .map(TensorId)
+                .filter(|&id| matches!(view.state(id), TensorState::Resident { .. }))
+                .map(|id| (id, view.span(id)))
+                .filter(|(_, span)| !span.is_empty())
+                .collect();
+            (st.ledger.usage().charged, resident)
+        };
+
+        // Probe the union of the spans, so a page two tensors share is probed once.
+        let mut spans: Vec<Range<u64>> = resident.iter().map(|(_, s)| s.clone()).collect();
+        spans.sort_by_key(|s| s.start);
+        let mut union: Vec<Range<u64>> = Vec::new();
+        for s in spans {
+            match union.last_mut() {
+                Some(last) if s.start <= last.end => last.end = last.end.max(s.end),
+                _ => union.push(s),
+            }
+        }
+        let mut probes = Vec::with_capacity(union.len());
+        let (mut incore, mut missing) = (0u64, 0u64);
+        for run in union {
+            let flags = self.map.incore(self.byte_range(run.clone().into()))?;
+            let present = flags.iter().filter(|&&f| f).count() as u64;
+            incore += present;
+            missing += flags.len() as u64 - present;
+            probes.push((run, flags));
+        }
+
+        let mut stolen = Vec::new();
+        for (id, span) in &resident {
+            let (run, flags) = probes
+                .iter()
+                .find(|(run, _)| run.start <= span.start && span.end <= run.end)
+                .expect("every span lies in the union");
+            let mut page = span.start;
+            while page < span.end {
+                if flags[(page - run.start) as usize] {
+                    page += 1;
+                    continue;
+                }
+                let start = page;
+                while page < span.end && !flags[(page - run.start) as usize] {
+                    page += 1;
+                }
+                stolen.push((*id, PageRun::from(start..page)));
+            }
+        }
+        if !stolen.is_empty() {
+            let mut st = self.lock();
+            let at = self.now();
+            for (id, run) in stolen {
+                st.ledger.stolen(id, run, at);
+            }
+        }
+        Ok(Audit {
+            charged: Bytes(charged),
+            incore: Bytes(incore * PAGE_SIZE),
+            stolen: Bytes(missing * PAGE_SIZE),
+        })
+    }
+
+    /// Bytes of the file in RAM, by `mincore` over the whole mapping: 30–40 ms per GiB of file.
+    /// This is the measure the budget is stated in. It is for tests and the bench, never for the
+    /// hot path.
+    pub fn resident_bytes(&self) -> io::Result<Bytes> {
+        Ok(Bytes(
+            (self.map.resident_pages()? * sys::page_size()) as u64,
+        ))
+    }
+
+    /// Starts recording the ledger's events into `sink`, replacing any earlier sink.
+    pub fn record(&self, sink: TraceSink) {
+        self.lock().ledger.record(sink);
+    }
+
+    /// Stops recording and returns the sink, so the caller can flush it or read its events.
+    pub fn take_trace(&self) -> Option<TraceSink> {
+        self.lock().ledger.take_trace()
+    }
+
+    /// A panic under the lock can only come from a ledger misuse check, before it changes
+    /// anything. Recovering keeps a guard's `Drop` from panicking while another panic unwinds.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&self, st: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        self.changed
+            .wait(st)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The ledger's clock. Read under the lock, so trace times rise in lock order.
+    fn now(&self) -> Duration {
+        self.opened.elapsed()
+    }
+
+    fn guard(&self, id: TensorId) -> TensorGuard<'_> {
+        let info = self.index.get(id);
+        let start = info.offset as usize;
+        TensorGuard {
+            loader: self,
+            id,
+            bytes: self.map.bytes(start..start + info.len.0 as usize),
+        }
+    }
+
+    /// The bytes of a page run, cut off at the end of the file.
+    fn byte_range(&self, run: PageRun) -> Range<usize> {
+        let bytes = run.byte_range();
+        bytes.start as usize..(bytes.end as usize).min(self.map.len())
+    }
+
+    /// Runs the ledger's admission until it answers for this thread.
+    fn admit(&self, id: TensorId, intent: Intent) -> Result<Admitted<'_>, LoadError> {
+        let mut st = self.lock();
+        loop {
+            // Nothing charges new pages while an invalidation is in flight (see the module docs).
+            if st.invalidating > 0 && st.ledger.state(id) == TensorState::Cold {
+                if intent == Intent::Prefetch {
+                    return Ok(Admitted::Skip);
+                }
+                st = self.wait(st);
+                continue;
+            }
+            match st.ledger.admit(id, intent, self.now())? {
+                Access::Wait => st = self.wait(st),
+                Access::Hit { rewarm } => return Ok(Admitted::Hit { rewarm }),
+                Access::Skip => return Ok(Admitted::Skip),
+                Access::Warm(admission) => {
+                    let evict = self.begin_invalidation(&mut st, admission.evict);
+                    return Ok(Admitted::Warm(Reading {
+                        loader: self,
+                        id,
+                        pin: intent == Intent::Pin,
+                        evict,
+                        warm: admission.warm,
+                        finished: false,
+                    }));
+                }
+            }
+        }
+    }
+
+    /// Records runs the ledger just uncharged as in flight. Call it under the same lock hold that
+    /// obtained them, so no admission slips in between. Run the result with no lock held.
+    fn begin_invalidation(&self, st: &mut State, runs: Vec<PageRun>) -> Option<Invalidation<'_>> {
+        if runs.is_empty() {
+            return None;
+        }
+        st.invalidating += 1;
+        Some(Invalidation { loader: self, runs })
+    }
+
+    /// Reads the pages of `run` into the buffer cache with buffered `pread`s of at most 8 MiB, into
+    /// one bounce buffer.
+    fn read_pages(&self, run: PageRun) -> io::Result<()> {
+        let range = self.byte_range(run);
+        let mut buf = vec![0u8; range.len().min(CHUNK)];
+        let mut at = range.start;
+        while at < range.end {
+            let n = CHUNK.min(range.end - at);
+            self.file.read_exact_at(&mut buf[..n], at as u64)?;
+            at += n;
+        }
+        Ok(())
+    }
+}
+
+enum Admitted<'l> {
+    Hit { rewarm: Vec<PageRun> },
+    Warm(Reading<'l>),
+    Skip,
+}
+
+/// Page runs the ledger uncharged and this thread must still invalidate. Dropping it, finished or
+/// not, ends the invalidation and wakes the cold admissions waiting on it.
+struct Invalidation<'l> {
+    loader: &'l Loader,
+    runs: Vec<PageRun>,
+}
+
+impl Invalidation<'_> {
+    fn run(self) -> io::Result<()> {
+        for &run in &self.runs {
+            self.loader.map.invalidate(self.loader.byte_range(run))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Invalidation<'_> {
+    fn drop(&mut self) {
+        self.loader.lock().invalidating -= 1;
+        self.loader.changed.notify_all();
+    }
+}
+
+/// A cold tensor this thread owns the read of. Dropping it unfinished, on an error or a panic,
+/// returns the tensor to `Cold` and uncharges it, so waiters retry instead of blocking forever.
+struct Reading<'l> {
+    loader: &'l Loader,
+    id: TensorId,
+    pin: bool,
+    /// The victims' pages, invalidated before this tensor's read starts.
+    evict: Option<Invalidation<'l>>,
+    warm: PageRun,
+    finished: bool,
+}
+
+impl<'l> Reading<'l> {
+    /// Invalidates the victims, reads the tensor, and marks it resident. A pinning read returns its
+    /// guard.
+    fn finish(mut self) -> Result<Option<TensorGuard<'l>>, LoadError> {
+        let loader = self.loader;
+        if let Some(evict) = self.evict.take() {
+            evict.run()?;
+        }
+        loader.read_pages(self.warm)?;
+        let late = {
+            let mut st = loader.lock();
+            let runs = st.ledger.warmed(self.id, loader.now());
+            self.finished = true;
+            loader.changed.notify_all();
+            loader.begin_invalidation(&mut st, runs)
+        };
+        let guard = self.pin.then(|| loader.guard(self.id));
+        // A shrink during the read may have left this tensor over budget. If the guard exists, it
+        // unpins on the error path.
+        if let Some(late) = late {
+            late.run()?;
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let loader = self.loader;
+        let invalidation = {
+            let mut st = loader.lock();
+            let runs = st.ledger.warm_failed(self.id, loader.now());
+            loader.changed.notify_all();
+            loader.begin_invalidation(&mut st, runs)
+        };
+        if let Some(invalidation) = invalidation {
+            let _ = invalidation.run();
+        }
+    }
+}
+
+/// A tensor's bytes in the mapping, pinned while the guard lives: the ledger will not evict it.
+/// The pin protects the budget and the read speed, not memory safety. If a page were invalidated
+/// anyway, a read would refault it from the file with the right bytes, only slowly.
+pub struct TensorGuard<'l> {
+    loader: &'l Loader,
+    id: TensorId,
+    bytes: &'l [u8],
+}
+
+impl TensorGuard<'_> {
+    pub fn id(&self) -> TensorId {
+        self.id
+    }
+}
+
+impl Deref for TensorGuard<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.bytes
+    }
+}
+
+impl Drop for TensorGuard<'_> {
+    /// Unpins. If a shrink left the ledger over budget, the tensor is evicted now. The invalidation
+    /// is best effort: a failure leaves pages in RAM that `resident_bytes` will show.
+    fn drop(&mut self) {
+        let loader = self.loader;
+        let invalidation = {
+            let mut st = loader.lock();
+            let runs = st.ledger.unpin(self.id, loader.now());
+            loader.begin_invalidation(&mut st, runs)
+        };
+        if let Some(invalidation) = invalidation {
+            let _ = invalidation.run();
+        }
+    }
+}

@@ -1,5 +1,9 @@
 //! Access trace: what the ledger did, in lock order. Stage 4 learns over these records.
 
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+
 use crate::gguf::TensorId;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,19 +65,49 @@ impl TraceEvent {
     }
 }
 
-/// Collects events in memory. PR 4 adds the file writer over [`TraceSink::encode`].
+/// Where the ledger's events go: kept in memory, or appended to a file as fixed 16-byte records.
 #[derive(Default, Debug)]
 pub struct TraceSink {
     events: Vec<TraceEvent>,
+    file: Option<BufWriter<File>>,
+    /// The first write error, reported by [`TraceSink::flush`].
+    error: Option<io::Error>,
 }
 
 impl TraceSink {
+    /// A sink that keeps events in memory, for [`TraceSink::events`].
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// A sink that writes each event to `path`, which is created or truncated. It keeps nothing in
+    /// memory, so [`TraceSink::events`] stays empty. Call [`TraceSink::flush`] to learn whether
+    /// every write succeeded.
+    pub fn to_file(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            file: Some(BufWriter::new(File::create(path)?)),
+            ..Self::default()
+        })
+    }
+
     pub fn record(&mut self, event: TraceEvent) {
-        self.events.push(event);
+        match &mut self.file {
+            Some(file) if self.error.is_none() => {
+                if let Err(e) = file.write_all(&event.encode()) {
+                    self.error = Some(e);
+                }
+            }
+            Some(_) => {}
+            None => self.events.push(event),
+        }
+    }
+
+    /// Writes buffered records out. Returns the first error a write hit since the sink was made.
+    pub fn flush(&mut self) -> io::Result<()> {
+        if let Some(e) = self.error.take() {
+            return Err(e);
+        }
+        self.file.as_mut().map_or(Ok(()), Write::flush)
     }
 
     pub fn events(&self) -> &[TraceEvent] {
@@ -119,6 +153,35 @@ mod tests {
         let bytes = sink.encode();
         assert_eq!(bytes.len(), 5 * RECORD_LEN);
         assert_eq!(TraceSink::decode(&bytes).unwrap(), sink.events());
+    }
+
+    #[test]
+    fn a_file_sink_writes_the_same_records_it_would_keep() {
+        let path = std::env::temp_dir().join(format!("elastic-trace-{}.bin", std::process::id()));
+        let events = [
+            TraceEvent {
+                at_ns: 7,
+                tensor: TensorId(3),
+                kind: TraceKind::Miss,
+            },
+            TraceEvent {
+                at_ns: 9,
+                tensor: TensorId(4),
+                kind: TraceKind::Evict,
+            },
+        ];
+        let mut sink = TraceSink::to_file(&path).unwrap();
+        for e in events {
+            sink.record(e);
+        }
+        sink.flush().unwrap();
+        assert!(
+            sink.events().is_empty(),
+            "a file sink keeps nothing in memory"
+        );
+        let written = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(TraceSink::decode(&written).unwrap(), events);
     }
 
     #[test]
