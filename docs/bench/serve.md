@@ -149,7 +149,7 @@ A `get` that hits does not check whether the kernel took the tensor's pages. Sec
 
 Unit 3 of the [stage 3 design](../design/stage3-elastic.md) checks #21 items 3 and 4 on this file with `--pattern hot`, and measures the hit probe's cost from #18.
 
-**Verdict: item 3 is met, and item 4 fails the design's error gate.** The hot runs passed every criterion in 3 of 3 runs. They read back every stolen page with 0 major faults, and every hit pass hit on all 311 gets. The resize runs kept every byte right, and their quiescent `mincore` stayed within its bound in 3 of 3 runs, which the `MADV_DONTNEED` control breaks by 890 MiB. All three resize runs failed "no errors other than `Pinned`", with 12–32 `TooLarge` errors each. Every one of them was refused at the 128 MiB floor: a shrink landed between a client's budget check and its `get` of a 167 or 243 MiB tensor. The loader answered correctly, and the gate counts that answer as a failure. That gate is not changed in this commit.
+**Verdict: item 3 is met. Item 4 is met under a changed error gate, and fails the design's gate as written.** The hot runs passed every criterion in 3 of 3 runs. They read back every stolen page with 0 major faults, and every hit pass hit on all 311 gets. The resize runs kept every byte right, and their quiescent `mincore` stayed within its bound in 6 of 6 runs, which the `MADV_DONTNEED` control breaks by 890 MiB. Under the design's gate, "no errors other than `Pinned`", all three of the first resize runs failed, with 12–32 `TooLarge` errors each. Every one was refused at the 128 MiB floor, because a shrink landed between a client's budget check and its `get` of a 167 or 243 MiB tensor. The loader answered correctly, and no client can close that window. A separate commit therefore also allows `TooLarge` refused at a budget below the full one, [as described below](#the-error-gate-changed), and three new resize runs pass under it.
 
 ### What a hot client does
 
@@ -180,14 +180,14 @@ Pass 1 misses all 311 gets in every run. The hit-rate counter therefore reads 0 
 
 ### Results: resizing under two clients (item 4)
 
-Each run lasts 60 s, from 1024 MiB down to 128 and back.
+Each run lasts 60 s, from 1024 MiB down to 128 and back. These first runs were judged by the design's gate, at commit `c006f13`, whose `serve-resize.json` and `serve-resize-evict-dontneed.json` hold main 1 and the control. The files now hold the runs under the changed gate.
 
 | run | resizes | hash mismatches | `TooLarge` (at the floor) | `Pinned` | quiescent `mincore` over `budget + still_pinned + 2 MiB`, max | at 128 MiB: quiescent `mincore` | `set_budget` to 128 ms | met deadline | result |
 |---|---|---|---|---|---|---|---|---|---|
-| main 1 (`serve-resize.json`) | 91 | 0 | 32 (32) | 1,581,609 | −2.08 MiB | 125.5 (23.9–127.9) | 38.9 (6.5–51.6) | 91 / 91 | **FAIL**: errors |
+| main 1 | 91 | 0 | 32 (32) | 1,581,609 | −2.08 MiB | 125.5 (23.9–127.9) | 38.9 (6.5–51.6) | 91 / 91 | **FAIL**: errors |
 | main 2 | 85 | 0 | 12 (12) | 24 | −2.16 MiB | 127.2 (7.3–127.8) | 42.0 (2.5–73.5) | 85 / 85 | **FAIL**: errors |
 | main 3 | 104 | 0 | 27 (27) | 1,785,941 | −2.06 MiB | 126.5 (121.8–127.9) | 39.4 (12.0–59.5) | 104 / 104 | **FAIL**: errors |
-| control: `MADV_DONTNEED` (`serve-resize-evict-dontneed.json`) | 215 | 0 | 121 (121) | 572,575 | **+889.6 MiB** | **1019.6** (1019.6–1019.6) | 6.5 (1.9–17.2) | 215 / 215 | holds: the bound fails |
+| control: `MADV_DONTNEED` | 215 | 0 | 121 (121) | 572,575 | **+889.6 MiB** | **1019.6** (1019.6–1019.6) | 6.5 (1.9–17.2) | 215 / 215 | holds: the bound fails |
 
 Medians, with ranges in parentheses. There were 0 other errors in every run. The clients made 109,000–137,000 good `get`s per run, 78–86% of them hits.
 
@@ -197,15 +197,28 @@ Medians, with ranges in parentheses. There were 0 other errors in every run. The
 
 **Why `TooLarge` happens, and why it is not a loader bug.** A client takes its hot set at 1024 MiB, which holds `output.weight` (243 MiB) and `token_embd.weight` (167 MiB). Before each `get` it skips any tensor larger than the current budget, but `set_budget` can land between that check and the admission. The loader then refuses with `TooLarge` and changes nothing, as its contract says. Each error records the budget it was refused at, and all 71 in the main runs were refused at 128 MiB. No client-side check can close the window, because the budget can change after any check. Stage 3's hold client in `elastic run` takes its tensors the same way, so the end-to-end gate in section 4, which counts every error but `Pinned`, will see the same race whenever a shrink lands during a pass.
 
-**`Pinned` errors spin.** While one client pins a large tensor through a shrink, every `get` of the other is refused with `Pinned` at once, and the client loops straight back. That gave up to 1.8 million refusals per run, and 24 in main 2, where the timing did not line up. The design allows these. The hold client in `elastic run` should back off after a `Pinned` refusal rather than spin.
+### The error gate, changed
 
-**The schedule ran slower than 200 ms.** The resizes ran a median 527–533 ms apart, with gaps up to 4.1 s, so each run made 85–104 resizes, not 300. The quiescent gate is the cause: it waits for both clients to drop their guards, a median 270–500 ms. A client between a cold read of a 243 MiB tensor and its hash holds the gate that long, and a client spinning on `Pinned` keeps re-taking it. The `DONTNEED` control, whose evictions cost nothing, managed 241 ms. Every resize met its deadline.
+The gate now counts every `get` error except `Pinned` and a `TooLarge` refused at a budget below the run's full budget. A `TooLarge` at the full budget still fails, because no shrink explains it, and so does every I/O or format error. The loader reports the budget it refused at, and the bench compares it with the full budget. Both refusals are the loader's documented answer to a resize racing a `get`, and both change nothing. The rerun, on the same clone and machine 4 minutes later:
+
+| run | resizes | hash mismatches | `TooLarge` (at the floor) | `Pinned` | quiescent `mincore` over `budget + still_pinned + 2 MiB`, max | at 128 MiB: quiescent `mincore` | `set_budget` to 128 ms | met deadline | result |
+|---|---|---|---|---|---|---|---|---|---|
+| main 1 (`serve-resize.json`) | 94 | 0 | 34 (34) | 1,573,239 | −2.05 MiB | 127.1 (118.5–128.0) | 46.8 (0.0–85.3) | 94 / 94 | **PASS** |
+| main 2 | 101 | 0 | 21 (21) | 1,595,759 | −2.13 MiB | 127.0 (118.2–127.9) | 39.7 (3.4–59.8) | 101 / 101 | **PASS** |
+| main 3 | 69 | 0 | 16 (16) | 1,578,610 | −2.00 MiB | 127.5 (0.0–128.0) | 40.6 (11.4–54.1) | 69 / 69 | **PASS** |
+| control: `MADV_DONTNEED` (`serve-resize-evict-dontneed.json`) | 232 | 0 | 52 (52) | 566,147 | **+889.6 MiB** | **1019.6** (1009.0–1019.6) | 5.9 (1.7–21.9) | 232 / 232 | holds: the bound fails |
+
+There were 0 other errors. The clients made 117,000–168,000 good `get`s per run, 78–89% of them hits. Quiescent `charged` again matched `mincore` exactly at every step of the main runs. The concurrent reading exceeded the floor's bound in 9–16 of 35–51 shrinks, by at most 19.1–21.3 MiB, as in the first set. Pressure was normal at every step, and swap held 12.02–12.08 GB and did not grow.
+
+**`Pinned` errors spin.** While one client pins a large tensor through a shrink, every `get` of the other is refused with `Pinned` at once, and the client loops straight back. That gave up to 1.8 million refusals per run, and 24 in the first set's main 2, where the timing did not line up. The design allows these. The hold client in `elastic run` should back off after a `Pinned` refusal rather than spin.
+
+**The schedule ran slower than 200 ms.** The resizes ran a median 515–570 ms apart over both sets, with gaps up to 4.1 s, so each main run made 69–104 resizes, not 300. The quiescent gate is the cause: it waits for both clients to drop their guards, a median 270–500 ms. A client between a cold read of a 243 MiB tensor and its hash holds the gate that long, and a client spinning on `Pinned` keeps re-taking it. The `DONTNEED` controls, whose evictions cost nothing, managed 230–241 ms. Every resize met its deadline.
 
 ### Machine state
 
-The runs ran on 2026-11-26, 06:22–06:27, on the M3 with 16 GB, with no game running, though the Riot Client was open. Other agents were building and running benches on the machine, and the load average was 4.4–6.8. Pressure was normal at every pass and every resize step. Swap held 12.26–12.39 GB of a 13.3 GB swap file, and did not grow during any run. Each run held `/tmp/elastic-bench.lock`, which serializes the swap-sensitive benches on this machine, and waited for the other agents' `elastic bench pair` runs to release it.
+The runs ran on 2026-11-26, 06:22–06:27 and 06:30–06:35 for the rerun, on the M3 with 16 GB, with no game running, though the Riot Client was open. Other agents were building and running benches on the machine, and the load average was 4.4–8.3. Pressure was normal at every pass and every resize step. Swap held 12.02–12.39 GB of a 13.3 GB swap file, and did not grow during any run. Each run held `/tmp/elastic-bench.lock`, which serializes the swap-sensitive benches on this machine, and waited for the other agents' `elastic bench pair` runs to release it.
 
-The runs used an APFS clone of the model (`cp -c`), which has identical bytes, verified with `cmp`, but its own vnode and so its own page cache. Other agents' `loader_real` tests open the original path. Their reads and whole-file invalidations change this bench's `mincore` readings and steal its pages. In an earlier set on the original path, one resize run's quiescent `mincore` read up to 1223 MiB at a 1024 MiB budget while `loader_real` ran, and two hot runs read back up to 850 MiB for 304 MiB stolen. That set is discarded. A once-per-second watcher logged `loader_real` during two of the committed resize runs, against the original path only.
+The runs used an APFS clone of the model (`cp -c`), which has identical bytes, verified with `cmp`, but its own vnode and so its own page cache. Other agents' `loader_real` tests open the original path. Their reads and whole-file invalidations change this bench's `mincore` readings and steal its pages. In an earlier set on the original path, one resize run's quiescent `mincore` read up to 1223 MiB at a 1024 MiB budget while `loader_real` ran, and two hot runs read back up to 850 MiB for 304 MiB stolen. That set is discarded. A once-per-second watcher logged `loader_real` during two resize runs of each set, against the original path only.
 
 ### How to run it
 

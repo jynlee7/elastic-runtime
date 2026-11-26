@@ -174,3 +174,27 @@ fn bad_schedules_are_errors_not_panics() {
     let err = run_hot(&c, 1, 4, |_, _| {}).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 }
+
+#[test]
+fn only_a_too_large_at_a_shrunk_budget_is_explained_by_a_resize() {
+    let too_large = |budget| LoadError::TooLarge {
+        tensor: TensorId(0),
+        len: Bytes(200 * MIB),
+        budget: Bytes(budget),
+    };
+    let full = Bytes(1024 * MIB);
+    let mut errors = Errors::default();
+    errors.count(too_large(128 * MIB), full);
+    errors.count(
+        LoadError::Pinned {
+            need: Bytes(MIB),
+            pinned: Bytes(MIB),
+            budget: Bytes(MIB),
+        },
+        full,
+    );
+    assert_eq!(errors.unexplained(), 0);
+    errors.count(too_large(full.0), full);
+    errors.count(LoadError::Io(io::Error::other("disk")), full);
+    assert_eq!(errors.unexplained(), 2);
+}

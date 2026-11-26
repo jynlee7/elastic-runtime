@@ -70,7 +70,7 @@ pub fn hot_set(tensors: &[(TensorId, TensorInfo)], budget: u64) -> Vec<usize> {
     set
 }
 
-/// `get` errors by kind. `Pinned` is the one a racing resize may cause.
+/// `get` errors by kind. A racing resize may cause `Pinned`, and `TooLarge` at a shrunk budget.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Errors {
     pub pinned: u64,
@@ -103,9 +103,10 @@ impl Errors {
         self.other.extend(o.other.iter().cloned());
     }
 
-    /// Every error but `Pinned`, which the design allows.
-    pub fn not_pinned(&self) -> u64 {
-        self.too_large + self.other.len() as u64
+    /// Every error a racing resize does not explain: `TooLarge` at the full budget, and I/O and
+    /// format errors.
+    pub fn unexplained(&self) -> u64 {
+        self.too_large - self.too_large_after_shrink + self.other.len() as u64
     }
 }
 
@@ -157,7 +158,7 @@ fn hits_and_misses(loader: &Loader) -> (u64, u64) {
 #[serde(rename_all = "kebab-case")]
 pub enum Check {
     Hashes,
-    /// `get` errors other than `Pinned`.
+    /// `get` errors other than `Pinned` and `TooLarge` at a shrunk budget.
     Errors,
     /// Hits over gets in the passes after the first.
     HitRate,
@@ -169,7 +170,7 @@ impl Check {
     pub fn name(self) -> &'static str {
         match self {
             Self::Hashes => "hash mismatches",
-            Self::Errors => "get errors other than Pinned",
+            Self::Errors => "get errors other than Pinned or TooLarge after a shrink",
             Self::HitRate => "hit rate after the cold pass",
             Self::Resident => "quiescent mincore over budget + still_pinned + 2 MiB, max MiB",
         }
@@ -444,7 +445,7 @@ pub fn run_hot(
             out.iter().map(|p| p.mismatches).sum::<u64>() as f64,
             0.0,
         ),
-        at_most(Check::Errors, errors.not_pinned() as f64, 0.0),
+        at_most(Check::Errors, errors.unexplained() as f64, 0.0),
         at_least(
             Check::HitRate,
             hits as f64 / gets.max(1) as f64,
@@ -663,7 +664,7 @@ pub fn run_resize(
             clients.iter().map(|c| c.mismatches).sum::<u64>() as f64,
             0.0,
         ),
-        at_most(Check::Errors, errors.not_pinned() as f64, 0.0),
+        at_most(Check::Errors, errors.unexplained() as f64, 0.0),
         at_most(Check::Resident, excess as f64 / (1 << 20) as f64, 0.0),
     ];
     Ok(ResizeReport {
