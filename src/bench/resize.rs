@@ -804,8 +804,9 @@ pub fn judge(runs: &[Run], grace: Duration) -> (Vec<Criterion>, Verdict) {
     let launched = || runs.iter().filter(|r| r.measured.is_some());
     let broken = launched()
         .filter(|r| {
-            r.hold
-                .is_some_and(|h| h.hash_mismatches > 0 || h.get_errors > 0)
+            r.hold.is_some_and(|h| {
+                h.hash_mismatches > 0 || h.get_errors > 0 || h.too_large_after_shrink > 0
+            })
         })
         .count();
     let incomplete = launched().filter(|r| !r.missing.is_empty()).count();
@@ -994,7 +995,6 @@ mod tests {
         serde_json::to_string(&EventLine::Hold(HoldStats {
             hits: 10,
             get_errors,
-            too_large_after_shrink: 3,
             ..HoldStats::default()
         }))
         .unwrap()
@@ -1103,10 +1103,7 @@ mod tests {
             void: None,
             missing: missing_lines(arm, Some(&m), true),
             measured: Some(m),
-            hold: Some(HoldStats {
-                too_large_after_shrink: 5,
-                ..HoldStats::default()
-            }),
+            hold: Some(HoldStats::default()),
             samples: Vec::new(),
         }
     }
@@ -1125,7 +1122,6 @@ mod tests {
 
     #[test]
     fn passes_when_mains_stay_flat_and_controls_swap() {
-        // Every run's hold line shows TooLarge refusals after a shrink, which are not errors.
         let runs = session([300, 700, 1100, 400, 1000], [0, 0, 231, 0, 10]);
         assert_eq!(verdict_of(&runs), Verdict::Pass);
     }
@@ -1155,6 +1151,13 @@ mod tests {
         let mut runs = session([300, 700, 1100, 400, 1000], [0; 5]);
         runs[0].hold = None;
         runs[0].missing = missing_lines(Arm::Control, runs[0].measured.as_ref(), false);
+        assert_eq!(verdict_of(&runs), Verdict::Fail);
+    }
+
+    #[test]
+    fn a_too_large_after_shrink_fails_like_a_get_error() {
+        let mut runs = session([300, 700, 1100, 400, 1000], [0; 5]);
+        runs[1].hold.as_mut().unwrap().too_large_after_shrink = 1;
         assert_eq!(verdict_of(&runs), Verdict::Fail);
     }
 

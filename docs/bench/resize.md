@@ -85,7 +85,7 @@ A control median of at least 256 MiB needs an allocation the compressor cannot a
 
 - **Limiter.** Session A's limit is the warm: the machine would not keep more than about 2.8 GiB of the file in RAM. Session B's limit for the controls is the compressor, which absorbed allocations that would otherwise have swapped.
 - **Tuning.** Both arms are the same release build and the same `elastic run`. They differ only by `--paused`, as the design requires.
-- **Errors.** Every run's final `hold` line reads 0 hash mismatches, 0 `get` errors and 0 `too_large_after_shrink`. Every events file has its launch, quit and final hold lines, and every main run has both resizes.
+- **Errors.** Every run's final `hold` line reads 0 hash mismatches, 0 `get` errors and 0 `too_large_after_shrink` (any other value fails the run). Every events file has its launch, quit and final hold lines, and every main run has both resizes.
 - **Repeatability.** 5 alternated pairs, starting with a control. Main runs read 0 MiB of swap growth in 5 of 5. Controls spread from 0 to 1563 MiB, which is why the gate uses a median.
 - **Did it happen.** Every allocator reported its 2050 MiB footprint. `mincore` at the window read the floor after every shrink and the budget in every control. Chess launched, showed a window and quit through an Apple Event in all 10 runs, and was never killed.
 
@@ -121,4 +121,4 @@ The steps follow section 4 of the [stage 3 design](../design/stage3-elastic.md).
 
 The re-warm ends at the first `state` line after the grow's own line with `warming` false, written before the bench sent SIGTERM. A short warm can end inside one 1 s refresh and never show `warming` true. On SIGTERM `elastic run` writes a final state line with `warming` false, which does not mark the end of a warm.
 
-The criteria are section 4's, with one change made before any measured session: a `TooLarge` after a shrink is counted as `too_large_after_shrink` and is not an error.
+The criteria are section 4's. A nonzero `too_large_after_shrink` fails a run like a `get` error, because `elastic run`'s floor is at least the largest tensor.
