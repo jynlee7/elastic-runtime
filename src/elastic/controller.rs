@@ -1,0 +1,205 @@
+//! The resize controller: a pure function from inputs and time to a budget target.
+//!
+//! It makes no syscalls, starts no threads and reads no clock. The caller passes `now` with every
+//! input and sends [`Input::Tick`] when [`Step::wake_at`] arrives.
+
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::{
+    launches::{App, AppsChanged},
+    stats::{Bytes, PressureLevel},
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// The budget with no game running.
+    pub full: Bytes,
+    /// The budget while a game runs. At least the largest tensor, so `get` never fails `TooLarge`.
+    pub floor: Bytes,
+    /// How long the reason for a shrink must stay gone before growing back.
+    pub grace: Duration,
+    /// The same for a shrink caused by pressure, which flaps more.
+    pub pressure_grace: Duration,
+    /// How long a resize may take. It sets `Target::deadline`.
+    pub shrink_deadline: Duration,
+}
+
+pub enum Input {
+    Apps(AppsChanged),
+    Pressure(PressureLevel),
+    /// A wakeup the controller asked for through [`Step::wake_at`].
+    Tick,
+    /// From the stage 5 menu. A paused controller targets `full` and ignores games and pressure.
+    Pause(bool),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Cause {
+    Game { name: String },
+    Pressure,
+    GamesQuit { name: String },
+    PressureEased,
+    Paused,
+    Resumed,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub budget: Bytes,
+    pub cause: Cause,
+    pub deadline: Instant,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Step {
+    /// A new budget, only when it differs from the last target.
+    pub resize: Option<Target>,
+    /// When to send `Tick` next. `None` means no timer is needed.
+    pub wake_at: Option<Instant>,
+}
+
+/// Why the runtime is small. A game wins over pressure when both hold.
+#[derive(Clone, Debug, PartialEq)]
+enum Reason {
+    Game(String),
+    Pressure,
+}
+
+/// The one state the budget follows. The target budget is a function of it.
+#[derive(Clone, Debug, PartialEq)]
+enum Phase {
+    Full,
+    /// A game runs or pressure is critical.
+    Held(Reason),
+    /// The reason is gone. The budget stays at the floor until `until`.
+    Easing {
+        after: Reason,
+        until: Instant,
+    },
+    Paused,
+}
+
+pub struct Controller {
+    cfg: Config,
+    /// Running apps with `is_game`, as of the last `Input::Apps`.
+    games: Vec<App>,
+    pressure: PressureLevel,
+    phase: Phase,
+}
+
+impl Controller {
+    /// Starts at `full`.
+    pub fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            games: Vec::new(),
+            pressure: PressureLevel::Normal,
+            phase: Phase::Full,
+        }
+    }
+
+    pub fn step(&mut self, now: Instant, input: Input) -> Step {
+        let before = self.budget();
+        let was = self.phase.clone();
+        let mut resumed = false;
+        match input {
+            Input::Apps(changed) => {
+                self.games = changed
+                    .running
+                    .into_iter()
+                    .filter(|app| app.is_game)
+                    .collect();
+            }
+            Input::Pressure(level) => self.pressure = level,
+            Input::Tick => {}
+            Input::Pause(true) => self.phase = Phase::Paused,
+            Input::Pause(false) => {
+                resumed = self.phase == Phase::Paused;
+                if resumed {
+                    self.phase = Phase::Full;
+                }
+            }
+        }
+        self.phase = self.settle(now);
+
+        let after = self.budget();
+        let resize = (after != before).then(|| Target {
+            budget: after,
+            cause: self.cause(&was, resumed),
+            deadline: now + self.cfg.shrink_deadline,
+        });
+        let wake_at = match self.phase {
+            Phase::Easing { until, .. } => Some(until),
+            _ => None,
+        };
+        Step { resize, wake_at }
+    }
+
+    /// The running games, in the order of the latest `AppsChanged::running` snapshot.
+    pub fn games(&self) -> &[App] {
+        &self.games
+    }
+
+    fn budget(&self) -> Bytes {
+        match self.phase {
+            Phase::Full | Phase::Paused => self.cfg.full,
+            Phase::Held(_) | Phase::Easing { .. } => self.cfg.floor,
+        }
+    }
+
+    fn reason(&self) -> Option<Reason> {
+        match self.games.first() {
+            Some(game) => Some(Reason::Game(game.name.clone())),
+            None => (self.pressure == PressureLevel::Critical).then_some(Reason::Pressure),
+        }
+    }
+
+    fn grace(&self, reason: &Reason) -> Duration {
+        match reason {
+            Reason::Game(_) => self.cfg.grace,
+            Reason::Pressure => self.cfg.pressure_grace,
+        }
+    }
+
+    /// The phase the inputs call for. It is recomputed from the inputs, never from the last budget.
+    fn settle(&self, now: Instant) -> Phase {
+        if self.phase == Phase::Paused {
+            return Phase::Paused;
+        }
+        match (self.reason(), &self.phase) {
+            (Some(reason), _) => Phase::Held(reason),
+            (None, Phase::Held(after)) => self.easing(after.clone(), now + self.grace(after), now),
+            (None, Phase::Easing { after, until }) => self.easing(after.clone(), *until, now),
+            (None, _) => Phase::Full,
+        }
+    }
+
+    fn easing(&self, after: Reason, until: Instant, now: Instant) -> Phase {
+        if now < until {
+            Phase::Easing { after, until }
+        } else {
+            Phase::Full
+        }
+    }
+
+    fn cause(&self, was: &Phase, resumed: bool) -> Cause {
+        match (&self.phase, was) {
+            (Phase::Paused, _) => Cause::Paused,
+            (Phase::Held(_), _) if resumed => Cause::Resumed,
+            (Phase::Held(Reason::Game(name)), _) => Cause::Game { name: name.clone() },
+            (Phase::Held(Reason::Pressure), _) => Cause::Pressure,
+            (_, Phase::Held(after) | Phase::Easing { after, .. }) => match after {
+                Reason::Game(name) => Cause::GamesQuit { name: name.clone() },
+                Reason::Pressure => Cause::PressureEased,
+            },
+            // Full from Full or Paused never changes the budget, so no resize asks for a cause.
+            _ => Cause::Resumed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
