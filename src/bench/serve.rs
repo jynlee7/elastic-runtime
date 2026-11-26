@@ -32,6 +32,8 @@ use crate::loader::{
 };
 use crate::stats::{Bytes, SystemMemory, self_footprint};
 
+pub mod hot;
+
 const MIB: u64 = 1 << 20;
 /// The reference pass reads in chunks of this size, a multiple of the hash's block.
 const CHUNK: usize = 8 << 20;

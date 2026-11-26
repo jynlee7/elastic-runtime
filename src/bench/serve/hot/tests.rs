@@ -1,0 +1,176 @@
+//! Short runs of both modes on the synthetic 64 MiB GGUF. Bounds the kernel can break under
+//! memory pressure are asserted only while pressure stays normal.
+
+use super::*;
+use crate::bench::serve::tests::model;
+use crate::gguf::testutil::TempFile;
+
+const MIB: u64 = 1 << 20;
+
+fn calm() -> bool {
+    SystemMemory::read().unwrap().pressure == PressureLevel::Normal
+}
+
+fn config(file: &TempFile, budget: u64, evict: Evict, warm: Warm) -> Config {
+    Config {
+        model: file.path().to_owned(),
+        budget: Bytes(budget),
+        evict,
+        warm,
+    }
+}
+
+fn passes(report: &[Criterion], check: Check) -> bool {
+    report.iter().find(|c| c.check == check).unwrap().pass
+}
+
+#[test]
+fn the_hot_set_is_first_fit_in_file_order() {
+    let file = model();
+    let index = crate::gguf::parse(&File::open(file.path()).unwrap()).unwrap();
+    let tensors: Vec<_> = index.iter().map(|(id, t)| (id, t.clone())).collect();
+    // The 8 MiB embedding comes first and does not fit 4 MiB, so the walk skips it and takes
+    // the blocks' tensors after it.
+    let set = hot_set(&tensors, 4 * MIB);
+    assert!(!set.contains(&0));
+    assert!(!set.is_empty());
+    let used: u64 = set
+        .iter()
+        .map(|&i| pages_of(&tensors[i].1) * PAGE_SIZE)
+        .sum();
+    assert!(used <= 4 * MIB);
+    assert_eq!(hot_set(&tensors, u64::MAX).len(), tensors.len());
+}
+
+#[test]
+fn hot_passes_hit_and_read_back_every_stolen_page() {
+    let file = model();
+    let report = run_hot(
+        &config(&file, 128 * MIB, Evict::Invalidate, Warm::Pread),
+        4,
+        4,
+        |_, _| {},
+    )
+    .unwrap();
+    assert!(report.holds, "{:?}", report.criteria);
+    assert_eq!(report.hot_tensors, report.tensors);
+    let first = &report.passes[0];
+    assert_eq!(first.misses, first.gets, "pass 1 is cold");
+    assert_eq!(report.passes[1].stolen, Bytes(0));
+    for p in &report.passes[2..] {
+        assert!(p.stolen.0 > 0);
+        // The kernel can only take more under pressure, so this holds at any pressure.
+        assert!(
+            p.reread.0 >= p.stolen.0 - p.stolen_in_ram.0,
+            "read back {:?} of {:?} stolen",
+            p.reread,
+            p.stolen
+        );
+    }
+    assert!(report.probe.is_some(), "pass 2 has clean hits");
+}
+
+#[test]
+fn with_fault_warming_stolen_pages_are_not_read_back() {
+    let file = model();
+    let report = run_hot(
+        &config(&file, 128 * MIB, Evict::Invalidate, Warm::Fault),
+        3,
+        4,
+        |_, _| {},
+    )
+    .unwrap();
+    assert!(report.holds);
+    assert_eq!(report.passes[2].reread, Bytes(0));
+    assert!(report.probe.is_none(), "a faulting hit is not a clean one");
+}
+
+#[test]
+fn resizing_under_two_clients_keeps_bytes_right_and_ram_under_budget() {
+    let file = model();
+    let cycle = Cycle {
+        every: Duration::from_millis(50),
+        floor: Bytes(12 * MIB),
+        length: Duration::from_millis(1000),
+    };
+    let report = run_resize(
+        &config(&file, 32 * MIB, Evict::Invalidate, Warm::Pread),
+        cycle,
+        |_| {},
+    )
+    .unwrap();
+    assert!(passes(&report.criteria, Check::Hashes));
+    assert!(
+        passes(&report.criteria, Check::Errors),
+        "{:?}",
+        report.clients
+    );
+    // Pressure only takes pages, so the bound holds at any pressure.
+    assert!(
+        passes(&report.criteria, Check::Resident),
+        "{:?}",
+        report.steps
+    );
+    // Each step reads `mincore` twice and waits for the clients, so it can run late: check that
+    // both directions happened, not how many steps fit the second.
+    for to in [cycle.floor, Bytes(32 * MIB)] {
+        assert!(
+            report.steps.iter().any(|s| s.to == to),
+            "{:?}",
+            report.steps
+        );
+    }
+    assert!(report.clients.iter().all(|c| c.gets > 0));
+}
+
+#[test]
+fn with_dontneed_eviction_the_quiescent_bound_fails() {
+    let file = model();
+    let cycle = Cycle {
+        every: Duration::from_millis(50),
+        floor: Bytes(12 * MIB),
+        length: Duration::from_millis(500),
+    };
+    let was_calm = calm();
+    let report = run_resize(
+        &config(&file, 32 * MIB, Evict::Dontneed, Warm::Pread),
+        cycle,
+        |_| {},
+    )
+    .unwrap();
+    assert!(passes(&report.criteria, Check::Hashes));
+    if was_calm && calm() {
+        assert!(report.holds, "{:?}", report.steps);
+    } else {
+        eprintln!("pressure was not normal: the DONTNEED control not asserted");
+    }
+}
+
+#[test]
+fn a_control_holds_only_when_its_bound_fails() {
+    let resident = |pass| Criterion {
+        check: Check::Resident,
+        value: 0.0,
+        limit: 0.0,
+        pass,
+    };
+    assert!(holds(Evict::Dontneed, Warm::Pread, &[resident(false)]));
+    assert!(!holds(Evict::Dontneed, Warm::Pread, &[resident(true)]));
+    assert!(holds(Evict::Invalidate, Warm::Pread, &[resident(true)]));
+    assert!(!holds(Evict::Invalidate, Warm::Pread, &[resident(false)]));
+}
+
+#[test]
+fn bad_schedules_are_errors_not_panics() {
+    let file = model();
+    let c = config(&file, 32 * MIB, Evict::Invalidate, Warm::Pread);
+    let floor_above = Cycle {
+        every: Duration::from_millis(50),
+        floor: Bytes(64 * MIB),
+        length: Duration::from_millis(100),
+    };
+    let err = run_resize(&c, floor_above, |_| {}).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    let err = run_hot(&c, 1, 4, |_, _| {}).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}

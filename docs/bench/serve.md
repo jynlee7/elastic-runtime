@@ -15,6 +15,8 @@ Stage 2 is done when the loader "loads a model file larger than the memory budge
 
 The file is 3.185x the budget, and footprint grew 5 MiB. The reference `F_NOCACHE` read ran at 2.1–2.4 GiB/s, so the loader reaches about 85% of a raw cache-bypassing read while staying under budget. `DONTNEED`'s high throughput is expected: its pages never left RAM, so passes 2 and 3 read nothing from SSD.
 
+Stage 3's checks of the hit path and of resizing on this file, #21 items 3 and 4, are in [the last section](#stage-3-the-hit-path-and-resizes-on-the-real-file).
+
 ## Earlier runs: not met under load
 
 The sections below record the first 16 runs, made during and just after a League of Legends match (load average 8–65, 10.7–11.7 GB of swap in use, 14–113 MiB free). They held every memory and correctness bound, and failed throughput at 0.33–1.16 GiB/s. Two controls could not run until #19 added `Loader::open_with`. Their median run is now `serve-loaded.json`. That loaded state is the one Stage 3 targets, so it stays recorded here.
@@ -142,3 +144,82 @@ impl Loader {
 ## Loader gap found
 
 A `get` that hits does not check whether the kernel took the tensor's pages. Section 3 of the design says a resident `get` "run[s] `mincore` over the range" and re-warms any gap with `pread`. In the code, `Residency::admit` in `src/loader/ledger.rs` returns `Hit { rewarm }` only from runs that an earlier `Loader::audit` recorded, and nothing in the serving path calls `audit`. A tensor whose pages were stolen is therefore served through major faults at fault speed, with no re-read. The game-time control shows the effect: 46,878 and 57,048 major faults in its two hit-only passes, 60% and 73% of the pages touched. The 384 MiB predicate runs never hit, so the gap does not affect their result. It will affect Stage 3 and any workload that revisits tensors under pressure. The deviation table does not record dropping the per-hit `mincore`, so this is either a bug or an unrecorded deviation.
+
+## Stage 3: the hit path and resizes on the real file
+
+Unit 3 of the [stage 3 design](../design/stage3-elastic.md) checks #21 items 3 and 4 on this file with `--pattern hot`, and measures the hit probe's cost from #18.
+
+**Verdict: item 3 is met, and item 4 fails the design's error gate.** The hot runs passed every criterion in 3 of 3 runs. They read back every stolen page with 0 major faults, and every hit pass hit on all 311 gets. The resize runs kept every byte right, and their quiescent `mincore` stayed within its bound in 3 of 3 runs, which the `MADV_DONTNEED` control breaks by 890 MiB. All three resize runs failed "no errors other than `Pinned`", with 12–32 `TooLarge` errors each. Every one of them was refused at the 128 MiB floor: a shrink landed between a client's budget check and its `get` of a 167 or 243 MiB tensor. The loader answered correctly, and the gate counts that answer as a failure. That gate is not changed in this commit.
+
+### What a hot client does
+
+Each client loops over a hot set. The hot set holds the tensors, in file order, that fit the budget the client read at the start of the pass, taken first-fit. First-fit matters here: the file's first tensor, `output.weight`, is 243 MiB, larger than the 128 MiB floor, so a plain prefix would be empty at the floor. Every `get`'s bytes are hashed through the mapping and checked against an `F_NOCACHE` reference read, as in the sweep.
+
+**Item 3, `run_hot`.** One client, a 1536 MiB budget over the 1223 MiB file, so all 311 tensors are hot. Pass 1 is cold. Pass 2 hits with nothing stolen, which times the hit probe. Before passes 3 to 5, the bench invalidates one page in every 4 of the tensors' pages through its own mapping, 19,478 pages or 304 MiB, and checks with `mincore` that they left RAM. The loader's probe must find them and read them back. The machine's own pressure would steal too few pages, and too irregularly, to test this.
+
+**Item 4, `run_resize`.** Two clients, while a third thread calls `set_budget` alternately with 128 and 1024 MiB every 200 ms for 60 s, with the period as its deadline. After each call returns, the thread reads whole-file `mincore` once while the clients run. It then takes a write gate, which waits until both clients have dropped their guards, and reads `mincore`, `charged`, and `pinned` again. The bound applies only to that quiescent reading. The loader counts the bytes it reads back for stolen pages (`Loader::reread`), which the bench and stage 3's hold client both report.
+
+### Results: hot pattern (item 3)
+
+Each run is 5 passes of 311 gets.
+
+| run | hash mismatches | errors | hit rate, passes 2–5 | stolen per pass | read back per pass | major faults, passes 3–5 | clean hit µs per page | `output.weight` hit | result |
+|---|---|---|---|---|---|---|---|---|---|
+| main 1 | 0 | 0 | 1244 / 1244 | 304.34 MiB | 304.34 MiB | 0 | 0.291 | 3.92 ms | **PASS** |
+| main 2 | 0 | 0 | 1244 / 1244 | 304.34 MiB | 304.34 MiB | 0 | 0.310 | 4.36 ms | **PASS** |
+| main 3 (`serve-hot.json`) | 0 | 0 | 1244 / 1244 | 304.34 MiB | 304.34 MiB | 0 | 0.301 | 3.89 ms | **PASS** |
+| control: fault warm (`serve-hot-warm-fault.json`) | 0 | 0 | 1244 / 1244 | 304.34 MiB | **0** | **19,478 per pass** | – | – | holds |
+
+Pass 1 misses all 311 gets in every run. The hit-rate counter therefore reads 0 when nothing is resident, so its 100% on later passes is not a stuck counter.
+
+**The hit probe's cost (#18).** A hit that reads nothing back costs 0.29–0.31 µs per 16 KiB page over 635 gets per run, which is 16–24% more than the 0.25 µs that #18 estimated on synthetic files. A hit on `output.weight` (15,580 pages) takes 3.9–4.4 ms. A whole hit pass over 1217 MiB spends 22–24 ms in `get`, and 54–66 ms hashing the same bytes, so the probe costs about 40% of one in-RAM read of the bytes it guards. These figures are the whole `get`: the probe, one lock, and one ledger lookup. The lock and lookup are constant per call, so the per-page cost is the probe's (inferred; not profiled). This settles the cost #18 asked about on the real file. It does not settle whether to limit the probe, which #18 leaves to a real inference access pattern.
+
+**The rewarm's cost.** A steal pass spends 1.49–1.60 s in `get`, against 22–24 ms for a clean hit pass. That is 304 MiB read back in 19,478 single-page `pread`s, about 77 µs per page or 0.2 GiB/s. The fault control spends 1.54–1.55 s in its hashes for the same 19,478 pages faulted from disk, about 79 µs each. The SSD's latency for a lone 16 KiB read sets both. With gaps this scattered, the rewarm is no faster than faulting. What it buys is that the guard is never returned over pages that are out of RAM, so the bytes the client reads never wait on the disk. A steal of long contiguous runs would read back far faster. These steals are the worst case.
+
+**The fault control.** With `--warm fault`, a rewarm reads nothing. The bench's re-read counter stays at 0 and every stolen page faults inside the hash, 19,478 per pass, exactly the pages stolen. That shows the zero major faults and the matching re-read count of the main runs come from the rewarm. No gated criterion targets this path, because the design's gates for this unit do not include major faults, so the control's verdict is this evidence rather than a failed bound.
+
+### Results: resizing under two clients (item 4)
+
+Each run lasts 60 s, from 1024 MiB down to 128 and back.
+
+| run | resizes | hash mismatches | `TooLarge` (at the floor) | `Pinned` | quiescent `mincore` over `budget + still_pinned + 2 MiB`, max | at 128 MiB: quiescent `mincore` | `set_budget` to 128 ms | met deadline | result |
+|---|---|---|---|---|---|---|---|---|---|
+| main 1 (`serve-resize.json`) | 91 | 0 | 32 (32) | 1,581,609 | −2.08 MiB | 125.5 (23.9–127.9) | 38.9 (6.5–51.6) | 91 / 91 | **FAIL**: errors |
+| main 2 | 85 | 0 | 12 (12) | 24 | −2.16 MiB | 127.2 (7.3–127.8) | 42.0 (2.5–73.5) | 85 / 85 | **FAIL**: errors |
+| main 3 | 104 | 0 | 27 (27) | 1,785,941 | −2.06 MiB | 126.5 (121.8–127.9) | 39.4 (12.0–59.5) | 104 / 104 | **FAIL**: errors |
+| control: `MADV_DONTNEED` (`serve-resize-evict-dontneed.json`) | 215 | 0 | 121 (121) | 572,575 | **+889.6 MiB** | **1019.6** (1019.6–1019.6) | 6.5 (1.9–17.2) | 215 / 215 | holds: the bound fails |
+
+Medians, with ranges in parentheses. There were 0 other errors in every run. The clients made 109,000–137,000 good `get`s per run, 78–86% of them hits.
+
+**The memory bound holds at every quiescent point.** After each shrink, with both clients between `get`s, `mincore` read at most 127.9 MiB, and `charged` matched it exactly in every step. `still_pinned` reached 115–118 MiB when a client held `output.weight` or `token_embd.weight` through a shrink. The guard's drop then evicted it before the gate opened. Under `DONTNEED`, `charged` fell to the floor just the same but `mincore` stayed at 1019.6 MiB, because `DONTNEED` leaves clean file pages in RAM. The bound therefore detects a loader that uncharges without evicting.
+
+**Whether the budget holds transiently is not shown either way.** The reading taken right after `set_budget` returns, with both clients running, exceeded `128 + still_pinned + 2 MiB` in 11–17 of 43–52 shrinks per run, by at most 19.1–24.3 MiB. A whole-file `mincore` takes about 40 ms, and in that time the clients evict and warm tensors of up to 9.8 MiB each. The scan can count a page before its eviction and another page after its warm. The excess is about the bytes two clients can warm in 40 ms, so it is consistent with that double count (inferred). The loader's own argument for the transient bound is in `src/loader/mod.rs`: no admission charges new pages while an invalidation is in flight. Telling these two apart needs a scan that is atomic with respect to the clients, which `mincore` over 1.2 GiB is not.
+
+**Why `TooLarge` happens, and why it is not a loader bug.** A client takes its hot set at 1024 MiB, which holds `output.weight` (243 MiB) and `token_embd.weight` (167 MiB). Before each `get` it skips any tensor larger than the current budget, but `set_budget` can land between that check and the admission. The loader then refuses with `TooLarge` and changes nothing, as its contract says. Each error records the budget it was refused at, and all 71 in the main runs were refused at 128 MiB. No client-side check can close the window, because the budget can change after any check. Stage 3's hold client in `elastic run` takes its tensors the same way, so the end-to-end gate in section 4, which counts every error but `Pinned`, will see the same race whenever a shrink lands during a pass.
+
+**`Pinned` errors spin.** While one client pins a large tensor through a shrink, every `get` of the other is refused with `Pinned` at once, and the client loops straight back. That gave up to 1.8 million refusals per run, and 24 in main 2, where the timing did not line up. The design allows these. The hold client in `elastic run` should back off after a `Pinned` refusal rather than spin.
+
+**The schedule ran slower than 200 ms.** The resizes ran a median 527–533 ms apart, with gaps up to 4.1 s, so each run made 85–104 resizes, not 300. The quiescent gate is the cause: it waits for both clients to drop their guards, a median 270–500 ms. A client between a cold read of a 243 MiB tensor and its hash holds the gate that long, and a client spinning on `Pinned` keeps re-taking it. The `DONTNEED` control, whose evictions cost nothing, managed 241 ms. Every resize met its deadline.
+
+### Machine state
+
+The runs ran on 2026-11-26, 06:22–06:27, on the M3 with 16 GB, with no game running, though the Riot Client was open. Other agents were building and running benches on the machine, and the load average was 4.4–6.8. Pressure was normal at every pass and every resize step. Swap held 12.26–12.39 GB of a 13.3 GB swap file, and did not grow during any run. Each run held `/tmp/elastic-bench.lock`, which serializes the swap-sensitive benches on this machine, and waited for the other agents' `elastic bench pair` runs to release it.
+
+The runs used an APFS clone of the model (`cp -c`), which has identical bytes, verified with `cmp`, but its own vnode and so its own page cache. Other agents' `loader_real` tests open the original path. Their reads and whole-file invalidations change this bench's `mincore` readings and steal its pages. In an earlier set on the original path, one resize run's quiescent `mincore` read up to 1223 MiB at a 1024 MiB budget while `loader_real` ran, and two hot runs read back up to 850 MiB for 304 MiB stolen. That set is discarded. A once-per-second watcher logged `loader_real` during two of the committed resize runs, against the original path only.
+
+### How to run it
+
+```
+cp -c ~/.cache/qmd/models/hf_tobil_qmd-query-expansion-1.7B-q4_k_m.gguf /tmp/model.gguf
+./target/release/elastic bench serve --model /tmp/model.gguf --budget 1536 \
+	--pattern hot --passes 5 --json docs/bench/serve-hot.json
+./target/release/elastic bench serve --model /tmp/model.gguf --budget 1536 \
+	--pattern hot --passes 5 --warm fault --json docs/bench/serve-hot-warm-fault.json
+./target/release/elastic bench serve --model /tmp/model.gguf --budget 1024 \
+	--pattern hot --resize-every 200 --floor 128 --seconds 60 --json docs/bench/serve-resize.json
+./target/release/elastic bench serve --model /tmp/model.gguf --budget 1024 \
+	--pattern hot --resize-every 200 --floor 128 --seconds 60 --evict dontneed \
+	--json docs/bench/serve-resize-evict-dontneed.json
+```
+
+`--steal-every` (default 4) sets the steal density of the hot pattern, and 0 turns stealing off.
