@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::gguf::TensorId;
 
-use super::ledger::{Access, Intent, Residency, ResidencyView, TensorSpec, TensorState};
+use super::ledger::{Access, Intent, PAGE_SIZE, Residency, ResidencyView, TensorSpec, TensorState};
 use super::trace::{TraceKind, TraceSink};
 
 pub trait ResidencyPolicy: Send {
@@ -145,6 +145,10 @@ pub struct HitStats {
     pub rejected: u64,
     pub prefetches: u64,
     pub evictions: u64,
+    /// Bytes warmed for demand misses and prefetches.
+    pub bytes_read: u64,
+    /// The part of `bytes_read` warmed by prefetches.
+    pub prefetch_bytes: u64,
 }
 
 impl HitStats {
@@ -163,46 +167,55 @@ impl HitStats {
 
 /// Replays `accesses` through the ledger on one thread. Each access pins the tensor, warms the
 /// policy's prefetch candidates while it is pinned, then unpins. No clock: `at` is the access
-/// index in nanoseconds. Same inputs, same result.
+/// index in nanoseconds. The first `warmup` accesses are replayed but not scored. Same inputs,
+/// same result.
 pub fn simulate(
     policy: Box<dyn ResidencyPolicy>,
     tensors: &[TensorSpec],
     accesses: &[TensorId],
     budget: u64,
+    warmup: usize,
 ) -> HitStats {
     let mut ledger = Residency::new(tensors, budget, policy);
     ledger.record(TraceSink::new());
-    let mut rejected = 0;
+    let mut stats = HitStats::default();
     for (i, &id) in accesses.iter().enumerate() {
         let at = Duration::from_nanos(i as u64);
         match ledger.admit(id, Intent::Pin, at) {
             Ok(Access::Hit { .. }) => {}
-            Ok(Access::Warm(_)) => {
+            Ok(Access::Warm(adm)) => {
+                if i >= warmup {
+                    stats.bytes_read += adm.warm.len * PAGE_SIZE;
+                }
                 ledger.warmed(id, at);
             }
             Ok(Access::Wait | Access::Skip) => {
                 unreachable!("one thread, and a pin is never skipped")
             }
             Err(_) => {
-                rejected += 1;
+                if i >= warmup {
+                    stats.rejected += 1;
+                }
                 continue;
             }
         }
         for t in ledger.prefetch_candidates(id) {
-            if let Ok(Access::Warm(_)) = ledger.admit(t, Intent::Prefetch, at) {
+            if let Ok(Access::Warm(adm)) = ledger.admit(t, Intent::Prefetch, at) {
+                if i >= warmup {
+                    let bytes = adm.warm.len * PAGE_SIZE;
+                    stats.bytes_read += bytes;
+                    stats.prefetch_bytes += bytes;
+                }
                 ledger.warmed(t, at);
             }
         }
         ledger.unpin(id, at);
     }
-    let mut stats = HitStats {
-        rejected,
-        ..HitStats::default()
-    };
     for e in ledger
         .take_trace()
         .into_iter()
         .flat_map(|t| t.events().to_vec())
+        .filter(|e| e.at_ns >= warmup as u64)
     {
         match e.kind {
             TraceKind::Hit => stats.hits += 1,
@@ -212,7 +225,7 @@ pub fn simulate(
             TraceKind::Stolen => {}
         }
     }
-    stats.misses += rejected;
+    stats.misses += stats.rejected;
     stats
 }
 
@@ -227,12 +240,18 @@ mod tests {
         (specs, pass.repeat(passes))
     }
 
-    const BUDGET: u64 = 40 * super::super::ledger::PAGE_SIZE;
+    const BUDGET: u64 = 40 * PAGE_SIZE;
 
     #[test]
     fn lru_on_a_cyclic_sweep_larger_than_the_budget_never_hits() {
         let (specs, accesses) = sweep(6);
-        let stats = simulate(Box::new(Lru::without_prefetch()), &specs, &accesses, BUDGET);
+        let stats = simulate(
+            Box::new(Lru::without_prefetch()),
+            &specs,
+            &accesses,
+            BUDGET,
+            0,
+        );
         assert_eq!(stats.hits, 0);
         assert_eq!(stats.misses, 24 * 6);
     }
@@ -240,8 +259,14 @@ mod tests {
     #[test]
     fn block_prefetch_turns_most_of_the_sweep_into_hits() {
         let (specs, accesses) = sweep(6);
-        let plain = simulate(Box::new(Lru::without_prefetch()), &specs, &accesses, BUDGET);
-        let block = simulate(Box::new(Lru::new()), &specs, &accesses, BUDGET);
+        let plain = simulate(
+            Box::new(Lru::without_prefetch()),
+            &specs,
+            &accesses,
+            BUDGET,
+            0,
+        );
+        let block = simulate(Box::new(Lru::new()), &specs, &accesses, BUDGET, 0);
         // Each block costs one miss and two prefetched hits.
         assert_eq!(block.hits, 2 * 8 * 6);
         assert_eq!(block.misses, 8 * 6);
@@ -258,12 +283,7 @@ mod tests {
         // access should hit and nothing should be evicted.
         let specs = TensorSpec::packed((0..4).map(|_| (1, Some(0))));
         let accesses: Vec<TensorId> = [0, 1].repeat(10).into_iter().map(TensorId).collect();
-        let stats = simulate(
-            Box::new(Lru::new()),
-            &specs,
-            &accesses,
-            3 * super::super::ledger::PAGE_SIZE,
-        );
+        let stats = simulate(Box::new(Lru::new()), &specs, &accesses, 3 * PAGE_SIZE, 0);
         assert_eq!(
             (stats.misses, stats.hits, stats.evictions),
             (1, 19, 0),
@@ -275,14 +295,14 @@ mod tests {
     fn shared_boundary_pages_are_counted_once_when_prefetching() {
         // Greptile on #13: three tensors in one group whose byte ranges share page 0. All three
         // fit in two pages, so after the first miss the whole block should stay resident.
-        let p = super::super::ledger::PAGE_SIZE;
+        let p = PAGE_SIZE;
         let specs = vec![
             TensorSpec::from_byte_range(0..32, Some(0)),
             TensorSpec::from_byte_range(32..p, Some(0)),
             TensorSpec::from_byte_range(p..2 * p, Some(0)),
         ];
         let accesses: Vec<TensorId> = [0, 1, 2].repeat(5).into_iter().map(TensorId).collect();
-        let stats = simulate(Box::new(Lru::new()), &specs, &accesses, 2 * p);
+        let stats = simulate(Box::new(Lru::new()), &specs, &accesses, 2 * p, 0);
         assert_eq!((stats.misses, stats.evictions), (1, 0), "{stats:?}");
     }
 
@@ -293,15 +313,63 @@ mod tests {
             Box::new(Lru::without_prefetch()),
             &specs,
             &accesses,
-            96 * super::super::ledger::PAGE_SIZE,
+            96 * PAGE_SIZE,
+            0,
         );
         assert_eq!((stats.misses, stats.hits, stats.evictions), (24, 72, 0));
     }
 
     #[test]
+    fn a_sweep_that_fits_scores_only_hits_after_one_warmup_sweep() {
+        let (specs, accesses) = sweep(4);
+        let stats = simulate(
+            Box::new(Lru::without_prefetch()),
+            &specs,
+            &accesses,
+            96 * PAGE_SIZE,
+            24,
+        );
+        assert_eq!((stats.hits, stats.misses, stats.bytes_read), (72, 0, 0));
+    }
+
+    #[test]
+    fn bytes_read_counts_every_warmed_page_and_splits_out_prefetches() {
+        let (specs, accesses) = sweep(6);
+        let plain = simulate(
+            Box::new(Lru::without_prefetch()),
+            &specs,
+            &accesses,
+            BUDGET,
+            0,
+        );
+        // Every access misses and reads its tensor's 4 pages.
+        assert_eq!(plain.bytes_read, 24 * 6 * 4 * PAGE_SIZE);
+        assert_eq!(plain.prefetch_bytes, 0);
+
+        let block = simulate(Box::new(Lru::new()), &specs, &accesses, BUDGET, 0);
+        // Each block's miss warms 4 pages and its two prefetches warm 8.
+        assert_eq!(block.bytes_read, 8 * 6 * 12 * PAGE_SIZE);
+        assert_eq!(block.prefetch_bytes, 8 * 6 * 8 * PAGE_SIZE);
+    }
+
+    #[test]
+    fn warmup_accesses_are_replayed_but_not_scored() {
+        let (specs, accesses) = sweep(6);
+        let scored = simulate(
+            Box::new(Lru::without_prefetch()),
+            &specs,
+            &accesses,
+            BUDGET,
+            48,
+        );
+        assert_eq!(scored.misses, 24 * 4);
+        assert_eq!(scored.bytes_read, 24 * 4 * 4 * PAGE_SIZE);
+    }
+
+    #[test]
     fn simulate_is_deterministic() {
         let (specs, accesses) = sweep(5);
-        let run = || simulate(Box::new(Lru::new()), &specs, &accesses, BUDGET);
+        let run = || simulate(Box::new(Lru::new()), &specs, &accesses, BUDGET, 0);
         assert_eq!(run(), run());
     }
 
@@ -314,7 +382,8 @@ mod tests {
             Box::new(Lru::without_prefetch()),
             &specs,
             &accesses,
-            2 * super::super::ledger::PAGE_SIZE,
+            2 * PAGE_SIZE,
+            0,
         );
         assert_eq!((stats.hits, stats.misses, stats.evictions), (1, 4, 2));
     }
@@ -323,12 +392,7 @@ mod tests {
     fn an_oversized_tensor_counts_as_a_rejected_miss() {
         let specs = TensorSpec::packed([(1, None), (9, None)]);
         let accesses = [0, 1, 0].map(TensorId);
-        let stats = simulate(
-            Box::new(Lru::new()),
-            &specs,
-            &accesses,
-            2 * super::super::ledger::PAGE_SIZE,
-        );
+        let stats = simulate(Box::new(Lru::new()), &specs, &accesses, 2 * PAGE_SIZE, 0);
         assert_eq!((stats.hits, stats.misses, stats.rejected), (1, 2, 1));
     }
 }
