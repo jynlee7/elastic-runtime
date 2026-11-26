@@ -9,6 +9,7 @@ use std::{
 use elastic::{
     bench::{
         pair, prefetch,
+        resize,
         release::{self, Config, Mechanism},
         serve::{self, hot},
         synth,
@@ -42,6 +43,10 @@ enum Bench {
     /// Stage 3 unit 2: whether shrinking the loader lets a second process allocate without swap
     /// growing, against control runs that do not shrink.
     Pair(PairArgs),
+    /// The stage 3 predicate end to end: `elastic run` shrinks for Chess before its first window
+    /// so a second process can allocate without swap growing, and grows back after the quit.
+    /// Alternates main runs with `--paused` controls.
+    Resize(ResizeArgs),
     /// Helper for `bench warm --hog`: holds and keeps writing anonymous memory until stdin
     /// closes.
     #[command(hide = true)]
@@ -189,6 +194,32 @@ struct PairArgs {
     json: Option<PathBuf>,
 }
 
+#[derive(clap::Args)]
+struct ResizeArgs {
+    /// A GGUF model file larger than the budget. Default: write a synthetic one to $TMPDIR and
+    /// delete it at the end.
+    #[arg(long, value_name = "GGUF")]
+    model: Option<PathBuf>,
+    /// The synthetic model's size, when no --model is given.
+    #[arg(long, value_name = "MiB", default_value_t = 6144)]
+    size: u64,
+    /// The runtime's budget with no game running.
+    #[arg(long, value_name = "MiB", default_value_t = 5120)]
+    budget: u64,
+    /// The budget while a game runs (default: `elastic run`'s).
+    #[arg(long, value_name = "MiB")]
+    floor: Option<u64>,
+    /// How much the second process allocates at Chess's first window.
+    #[arg(long, value_name = "MiB", default_value_t = 4096)]
+    alloc: u64,
+    /// Control and main pairs, alternated.
+    #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..))]
+    pairs: u64,
+    /// Also write the full report, every sample included, as JSON to this file.
+    #[arg(long, value_name = "PATH")]
+    json: Option<PathBuf>,
+}
+
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     match args.bench {
         Bench::Release(args) => run_release(args),
@@ -197,6 +228,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         Bench::Prefetch(args) => run_prefetch(args),
         Bench::Synth(args) => run_synth(args),
         Bench::Pair(args) => run_pair(args),
+        Bench::Resize(args) => run_resize(args),
         Bench::Hog { mib } => Ok(warm::hog(Bytes(mib << 20))?),
         Bench::Alloc { mib, hold_ms } => Ok(pair::alloc(
             Bytes(mib << 20),
@@ -449,6 +481,56 @@ fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
             void.as_deref().map_or(String::new(), |v| format!(", void: {v}")),
         ),
         (None, void) => eprintln!("{:?}: void: {}", r.arm, void.as_deref().unwrap_or("")),
+    })?;
+    if let Some(path) = args.json {
+        fs::write(path, serde_json::to_string_pretty(&report)?)?;
+    }
+    writeln!(io::stdout(), "{}", report.to_markdown())?;
+    match report.verdict {
+        pair::Verdict::Pass => Ok(()),
+        verdict => Err(format!("verdict {verdict:?}; see the table").into()),
+    }
+}
+
+fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
+    warn_if_pressured()?;
+    let config = resize::Config {
+        model: args.model,
+        synth_size: Bytes(args.size << 20),
+        budget: Bytes(args.budget << 20),
+        floor: args.floor.map(|mib| Bytes(mib << 20)),
+        alloc: Bytes(args.alloc << 20),
+        pairs: args.pairs as usize,
+        exe: std::env::current_exe()?,
+        dir: std::env::temp_dir(),
+    };
+    let mib = |b: Bytes| b.0 >> 20;
+    let ms = |s: Option<f64>| s.map_or("–".into(), |s| format!("{:.0} ms", s * 1e3));
+    let report = resize::run(&config, |r| {
+        let void = r.void.as_deref().map_or(String::new(), |v| format!(", void: {v}"));
+        let hold = r.hold.map_or("no final hold line".into(), |h| {
+            format!(
+                "hold {} hits / {} misses / {} MiB reread / {} errors",
+                h.hits,
+                h.misses,
+                mib(h.reread),
+                h.hash_mismatches + h.get_errors
+            )
+        });
+        match &r.measured {
+            Some(m) => eprintln!(
+                "{:?}: swap growth {} MiB, idle drift {} MiB, watcher {}, shrunk before window by {}, \
+                 grow-back {}, {hold}, missing [{}]{void}",
+                r.arm,
+                mib(m.swap_growth),
+                mib(m.idle_drift),
+                ms(m.watcher_latency()),
+                ms(m.shrink_margin()),
+                ms(m.grow_back()),
+                r.missing.join(", "),
+            ),
+            None => eprintln!("{:?}: {hold}{void}", r.arm),
+        }
     })?;
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;

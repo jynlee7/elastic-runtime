@@ -28,7 +28,7 @@
 //! interval of the exit, and every message carries the full set of running apps.
 
 mod bundle;
-mod sys;
+pub(crate) mod sys;
 mod watcher;
 
 pub use bundle::{AppCategory, BundleInfo, enclosing_app};

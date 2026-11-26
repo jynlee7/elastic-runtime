@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::super::Cause;
 use crate::{
@@ -60,7 +60,7 @@ pub struct ResizeRecord {
 }
 
 /// The hold client's counters since start.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldStats {
     pub passes: u64,
     pub hits: u64,

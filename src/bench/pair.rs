@@ -16,8 +16,8 @@
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Write},
-    path::PathBuf,
-    process::{Command, Stdio},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     sync::Mutex,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
@@ -41,14 +41,14 @@ use crate::stats::{Bytes, PressureLevel, SystemMemory, process_disk_read, self_f
 
 const MIB: u64 = 1 << 20;
 const SAMPLE_EVERY: Duration = Duration::from_millis(20);
-const WARM_LIMIT: Duration = Duration::from_secs(60);
+pub(crate) const WARM_LIMIT: Duration = Duration::from_secs(60);
 /// The share of the budget `mincore` must read before the idle window starts.
-const WARM_SHARE: f64 = 0.9;
-const IDLE: Duration = Duration::from_secs(5);
+pub(crate) const WARM_SHARE: f64 = 0.9;
+pub(crate) const IDLE: Duration = Duration::from_secs(5);
 const ALLOC_HOLD: Duration = Duration::from_secs(4);
-const AFTER_ALLOC: Duration = Duration::from_secs(2);
+pub(crate) const AFTER_ALLOC: Duration = Duration::from_secs(2);
 const SHRINK_DEADLINE: Duration = Duration::from_secs(2);
-const BETWEEN_RUNS: Duration = Duration::from_secs(5);
+pub(crate) const BETWEEN_RUNS: Duration = Duration::from_secs(5);
 /// The smallest floor, as `elastic run --floor` defaults it.
 const MIN_FLOOR: Bytes = Bytes(256 * MIB);
 
@@ -95,7 +95,7 @@ pub struct Sample {
 }
 
 impl Sample {
-    fn read(start: Instant) -> io::Result<Self> {
+    pub(crate) fn read(start: Instant) -> io::Result<Self> {
         let m = SystemMemory::read()?;
         Ok(Self {
             ms: ms(start.elapsed()),
@@ -440,7 +440,7 @@ fn measure(
 
     let alloc_start_ms = ms(start.elapsed());
     let gets_before = counters.gets.load(Ordering::Relaxed);
-    let (alloc_fill_ms, alloc_footprint) = allocate(config)?;
+    let (alloc_fill_ms, alloc_footprint) = Allocator::spawn(&config.exe, config.alloc)?.wait()?;
     let alloc_end_ms = ms(start.elapsed());
     let gets_in_alloc = counters.gets.load(Ordering::Relaxed) - gets_before;
     thread::sleep(AFTER_ALLOC);
@@ -491,7 +491,7 @@ fn finish(m: &mut Measured, samples: &[Sample]) {
         .unwrap_or(m.pressure_at_t0);
 }
 
-fn severity(p: PressureLevel) -> u8 {
+pub(crate) fn severity(p: PressureLevel) -> u8 {
     match p {
         PressureLevel::Normal => 0,
         PressureLevel::Warn => 1,
@@ -548,7 +548,7 @@ fn hold(loader: &Loader, hot: &[(TensorId, u64)], stop: &AtomicBool, counters: &
     }
 }
 
-fn sample(start: Instant, stop: &AtomicBool) -> io::Result<Vec<Sample>> {
+pub(crate) fn sample(start: Instant, stop: &AtomicBool) -> io::Result<Vec<Sample>> {
     let mut samples = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         samples.push(Sample::read(start)?);
@@ -557,31 +557,51 @@ fn sample(start: Instant, stop: &AtomicBool) -> io::Result<Vec<Sample>> {
     Ok(samples)
 }
 
-/// Runs `elastic bench alloc` and waits for it to exit. Returns its fill time and footprint.
-fn allocate(config: &Config) -> io::Result<(f64, Bytes)> {
-    let mut child = Command::new(&config.exe)
-        .args([
-            "bench",
-            "alloc",
-            "--mib",
-            &(config.alloc.0 / MIB).to_string(),
-            "--hold-ms",
-            &ALLOC_HOLD.as_millis().to_string(),
-        ])
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().expect("stdout is piped")).read_line(&mut line)?;
-    let status = child.wait()?;
-    let parsed = match line.split_whitespace().collect::<Vec<_>>()[..] {
-        ["filled", fill, "footprint", bytes] => fill.parse().ok().zip(bytes.parse().ok()),
-        _ => None,
-    };
-    match parsed {
-        Some((fill, bytes)) if status.success() => Ok((fill, Bytes(bytes))),
-        _ => Err(io::Error::other(format!(
-            "allocator exited with {status} after printing {line:?}"
-        ))),
+/// A running `elastic bench alloc` child.
+pub(crate) struct Allocator(Child);
+
+impl Allocator {
+    pub(crate) fn spawn(exe: &Path, size: Bytes) -> io::Result<Self> {
+        let child = Command::new(exe)
+            .args([
+                "bench",
+                "alloc",
+                "--mib",
+                &(size.0 / MIB).to_string(),
+                "--hold-ms",
+                &ALLOC_HOLD.as_millis().to_string(),
+            ])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        Ok(Self(child))
+    }
+
+    /// Waits for the child to exit. Returns its fill time and footprint.
+    pub(crate) fn wait(mut self) -> io::Result<(f64, Bytes)> {
+        let mut line = String::new();
+        let stdout = self.0.stdout.take().expect("stdout is piped");
+        BufReader::new(stdout).read_line(&mut line)?;
+        let status = self.0.wait()?;
+        let parsed = match line.split_whitespace().collect::<Vec<_>>()[..] {
+            ["filled", fill, "footprint", bytes] => fill.parse().ok().zip(bytes.parse().ok()),
+            _ => None,
+        };
+        match parsed {
+            Some((fill, bytes)) if status.success() => Ok((fill, Bytes(bytes))),
+            _ => Err(io::Error::other(format!(
+                "allocator exited with {status} after printing {line:?}"
+            ))),
+        }
+    }
+}
+
+impl Drop for Allocator {
+    /// Kills a child that `wait` did not reap, so no allocation outlives the bench.
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
 }
 
@@ -604,11 +624,11 @@ pub fn alloc(size: Bytes, hold: Duration) -> io::Result<()> {
     region.unmap()
 }
 
-fn ms(d: Duration) -> f64 {
+pub(crate) fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
-fn mib(b: Bytes) -> f64 {
+pub(crate) fn mib(b: Bytes) -> f64 {
     b.0 as f64 / MIB as f64
 }
 
@@ -616,14 +636,16 @@ const CONTROL_GROWTH: &str = "median swap growth, control runs";
 const VALID_SHRINKS: &str = "valid shrink runs";
 const VALID_CONTROLS: &str = "valid control runs";
 
-/// The criteria of section 4 of the stage 3 design that this bench can check, and the verdict.
-pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
+/// The swap criteria of section 4 of the stage 3 design, shared by `bench pair` and `bench
+/// resize`. Each run gives its arm and its swap growth, or `None` when it was void.
+pub fn swap_criteria(runs: impl IntoIterator<Item = (Arm, Option<Bytes>)>) -> Vec<Criterion> {
+    let runs: Vec<(Arm, Option<Bytes>)> = runs.into_iter().collect();
     let growth = |arm: Arm| {
         Stat::of(
             runs.iter()
-                .filter(|r| r.arm == arm)
-                .filter_map(Run::counted)
-                .map(|m| mib(m.swap_growth)),
+                .filter(|&&(a, _)| a == arm)
+                .filter_map(|&(_, g)| g)
+                .map(mib),
         )
     };
     let shown = |s: Option<Stat>| {
@@ -631,32 +653,16 @@ pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
             format!("{:.0} MiB ({:.0}–{:.0})", s.median, s.min, s.max)
         })
     };
-    let main = growth(Arm::Shrink);
-    let control = growth(Arm::Control);
-    let voids = runs.iter().filter(|r| r.void.is_some()).count();
-    let shrinks: Vec<(&Measured, Shrink)> = runs
-        .iter()
-        .filter_map(Run::counted)
-        .filter_map(|m| m.shrink.map(|s| (m, s)))
-        .collect();
-    let over_floor = shrinks
-        .iter()
-        .filter(|(m, s)| m.resident_at_alloc.0 > floor.0 + s.still_pinned.0 + RESIDENT_SLACK.0)
-        .count();
-    let late = shrinks.iter().filter(|(_, s)| !s.met_deadline).count();
-    let broken = runs
-        .iter()
-        .filter(|r| r.hold.hash_mismatches > 0 || r.hold.get_errors > 0)
-        .count();
-
     let valid = |arm: Arm| {
         runs.iter()
-            .filter(|r| r.arm == arm && r.counted().is_some())
+            .filter(|&&(a, g)| a == arm && g.is_some())
             .count()
     };
+    let main = growth(Arm::Shrink);
+    let control = growth(Arm::Control);
+    let voids = runs.iter().filter(|(_, g)| g.is_none()).count();
     let (valid_shrinks, valid_controls) = (valid(Arm::Shrink), valid(Arm::Control));
-    let controls_could_fail = control.is_some_and(|s| s.median >= mib(MIN_CONTROL_MEDIAN));
-    let criteria = vec![
+    vec![
         Criterion {
             name: "median swap growth, shrink runs",
             value: shown(main),
@@ -676,7 +682,7 @@ pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
                 "≥ {} MiB, or the session is void",
                 MIN_CONTROL_MEDIAN.0 / MIB
             ),
-            pass: controls_could_fail,
+            pass: control.is_some_and(|s| s.median >= mib(MIN_CONTROL_MEDIAN)),
         },
         Criterion {
             name: VALID_SHRINKS,
@@ -696,6 +702,47 @@ pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
             limit: format!("≤ {MAX_VOID_RUNS}"),
             pass: voids <= MAX_VOID_RUNS,
         },
+    ]
+}
+
+/// The verdict from [`swap_criteria`] plus a bench's own criteria. Too few valid runs or weak
+/// controls end the session short of a verdict only when every other criterion passes.
+pub fn verdict(criteria: &[Criterion]) -> Verdict {
+    let passed = |name: &str| criteria.iter().any(|c| c.name == name && c.pass);
+    let others_pass = criteria
+        .iter()
+        .all(|c| c.pass || [CONTROL_GROWTH, VALID_SHRINKS, VALID_CONTROLS].contains(&c.name));
+    let complete = passed(VALID_SHRINKS) && passed(VALID_CONTROLS);
+    match (others_pass, complete, passed(CONTROL_GROWTH)) {
+        (false, _, _) => Verdict::Fail,
+        (true, false, _) => Verdict::Incomplete,
+        (true, true, false) => Verdict::Void,
+        (true, true, true) => Verdict::Pass,
+    }
+}
+
+/// The criteria of section 4 of the stage 3 design that this bench can check, and the verdict.
+pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
+    let shrinks: Vec<(&Measured, Shrink)> = runs
+        .iter()
+        .filter_map(Run::counted)
+        .filter_map(|m| m.shrink.map(|s| (m, s)))
+        .collect();
+    let over_floor = shrinks
+        .iter()
+        .filter(|(m, s)| m.resident_at_alloc.0 > floor.0 + s.still_pinned.0 + RESIDENT_SLACK.0)
+        .count();
+    let late = shrinks.iter().filter(|(_, s)| !s.met_deadline).count();
+    let broken = runs
+        .iter()
+        .filter(|r| r.hold.hash_mismatches > 0 || r.hold.get_errors > 0)
+        .count();
+
+    let mut criteria = swap_criteria(
+        runs.iter()
+            .map(|r| (r.arm, r.counted().map(|m| m.swap_growth))),
+    );
+    criteria.extend([
         Criterion {
             name: "runs with a hash mismatch or a get error",
             value: broken.to_string(),
@@ -714,19 +761,8 @@ pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
             limit: "0".into(),
             pass: over_floor == 0,
         },
-    ];
-    // Too few valid runs or weak controls end the session short of a verdict only when every
-    // other criterion passes.
-    let others_pass = criteria
-        .iter()
-        .all(|c| c.pass || [CONTROL_GROWTH, VALID_SHRINKS, VALID_CONTROLS].contains(&c.name));
-    let complete = valid_shrinks >= REQUIRED_RUNS && valid_controls >= REQUIRED_RUNS;
-    let verdict = match (others_pass, complete, controls_could_fail) {
-        (false, _, _) => Verdict::Fail,
-        (true, false, _) => Verdict::Incomplete,
-        (true, true, false) => Verdict::Void,
-        (true, true, true) => Verdict::Pass,
-    };
+    ]);
+    let verdict = verdict(&criteria);
     (criteria, verdict)
 }
 

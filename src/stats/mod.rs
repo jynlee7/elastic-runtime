@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub use sys::Result;
 
 /// A size in bytes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Bytes(pub u64);
 
@@ -28,9 +28,10 @@ impl Pages {
 }
 
 /// The kernel's memory pressure level (`kern.memorystatus_vm_pressure_level`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PressureLevel {
+    #[default]
     Normal,
     Warn,
     Critical,

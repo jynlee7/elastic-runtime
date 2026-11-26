@@ -1,0 +1,147 @@
+{
+  "model": "/var/folders/r9/1j7ssyz17cng2clvks65cssc0000gn/T/elastic-resize-54159.gguf",
+  "synthetic": true,
+  "file_len": 6386517120,
+  "tensors": 291,
+  "budget": 5368709120,
+  "floor": 295518208,
+  "alloc": 4294967296,
+  "grace_s": 3.0,
+  "runs": [
+    {
+      "arm": "control",
+      "attempt": 1,
+      "warm_ms": 60179.60999999999,
+      "resident_at_warm": 2918645760,
+      "floor": 295518208,
+      "void": "mincore read 2783 of 5120 MiB after 60 s",
+      "measured": null,
+      "hold": {
+        "passes": 10,
+        "hits": 2428,
+        "misses": 127,
+        "hash_mismatches": 0,
+        "get_errors": 0,
+        "too_large_after_shrink": 0,
+        "reread": 2518499328
+      },
+      "missing": [],
+      "samples": []
+    },
+    {
+      "arm": "control",
+      "attempt": 2,
+      "warm_ms": 60102.62775000001,
+      "resident_at_warm": 2677784576,
+      "floor": 295518208,
+      "void": "mincore read 2553 of 5120 MiB after 60 s",
+      "measured": null,
+      "hold": {
+        "passes": 11,
+        "hits": 2600,
+        "misses": 118,
+        "hash_mismatches": 0,
+        "get_errors": 0,
+        "too_large_after_shrink": 0,
+        "reread": 2337390592
+      },
+      "missing": [],
+      "samples": []
+    },
+    {
+      "arm": "shrink",
+      "attempt": 1,
+      "warm_ms": 60366.221875,
+      "resident_at_warm": 2441199616,
+      "floor": 295518208,
+      "void": "mincore read 2328 of 5120 MiB after 60 s",
+      "measured": null,
+      "hold": {
+        "passes": 11,
+        "hits": 2628,
+        "misses": 118,
+        "hash_mismatches": 0,
+        "get_errors": 0,
+        "too_large_after_shrink": 0,
+        "reread": 2337390592
+      },
+      "missing": [],
+      "samples": []
+    }
+  ],
+  "criteria": [
+    {
+      "name": "median swap growth, shrink runs",
+      "value": "no runs",
+      "limit": "≤ 64 MiB",
+      "pass": false
+    },
+    {
+      "name": "largest swap growth, shrink runs",
+      "value": "no runs",
+      "limit": "≤ 256 MiB",
+      "pass": false
+    },
+    {
+      "name": "median swap growth, control runs",
+      "value": "no runs",
+      "limit": "≥ 256 MiB, or the session is void",
+      "pass": false
+    },
+    {
+      "name": "valid shrink runs",
+      "value": "0",
+      "limit": "≥ 5",
+      "pass": false
+    },
+    {
+      "name": "valid control runs",
+      "value": "0",
+      "limit": "≥ 5",
+      "pass": false
+    },
+    {
+      "name": "void runs",
+      "value": "3",
+      "limit": "≤ 2",
+      "pass": false
+    },
+    {
+      "name": "main runs whose shrink ended after the first window or missed its deadline",
+      "value": "0",
+      "limit": "0",
+      "pass": true
+    },
+    {
+      "name": "main runs whose watcher saw the launch over 250 ms after Chess started",
+      "value": "0",
+      "limit": "0",
+      "pass": true
+    },
+    {
+      "name": "main runs not back to full within grace + 0.5 s of the exit, or warming past 120 s",
+      "value": "0",
+      "limit": "0",
+      "pass": true
+    },
+    {
+      "name": "runs whose final hold line shows a hash mismatch or a get error",
+      "value": "0",
+      "limit": "0",
+      "pass": true
+    },
+    {
+      "name": "runs missing a required events line or mark",
+      "value": "0",
+      "limit": "0",
+      "pass": true
+    },
+    {
+      "name": "shrinks with mincore at the window over floor + still pinned + 2 MiB",
+      "value": "0",
+      "limit": "0",
+      "pass": true
+    }
+  ],
+  "verdict": "fail"
+}
