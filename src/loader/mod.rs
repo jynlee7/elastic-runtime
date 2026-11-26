@@ -18,9 +18,9 @@
 //! - No `admit` can race onto pages being invalidated. A page in a run being invalidated has no
 //!   tensor on it, and only a cold admission can put one there. Resident and warming tensors are
 //!   charged, so their pages are never in such a run, and a hit takes no new pages.
-//! - In-core bytes never exceed what the ledger charged when the oldest pending invalidation was
+//! - In-core bytes never exceed what the ledger charged when the first pending invalidation was
 //!   handed out. Nothing charges more until they finish, and each pending page left the charge
-//!   when it entered the pending set. The budget therefore holds at every instant, not only once
+//!   as it entered the pending set. The budget therefore holds at every instant, not only once
 //!   the `msync` calls return. A shrink is the one exception: it lowers the budget first and RAM
 //!   follows within the `msync`, which [`Resize::met_deadline`] reports.
 //!
@@ -539,8 +539,8 @@ impl<'l> Reading<'l> {
             loader.begin_invalidation(&mut st, runs)
         };
         let guard = self.pin.then(|| loader.guard(self.id));
-        // A shrink during the read may have left this tensor over budget. If the guard exists, it
-        // unpins on the error path.
+        // A shrink during the read may have left this tensor over budget. The guard exists first,
+        // so an error here unpins it.
         if let Some(late) = late {
             late.run()?;
         }
