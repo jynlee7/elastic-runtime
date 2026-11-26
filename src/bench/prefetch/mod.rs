@@ -1,10 +1,11 @@
 //! Stage 4: does a learned policy beat LRU on a recorded access trace? This module holds the
-//! workload generator and the model tables it replays; see `docs/design/stage4-prefetch.md`.
+//! workload generator, the model tables it replays, and the reference policies; see `docs/design/stage4-prefetch.md`.
 
 use std::{error::Error, fs::File, path::Path};
 
 use crate::gguf;
 
+pub mod oracle;
 pub mod workload;
 
 use workload::ModelTable;
