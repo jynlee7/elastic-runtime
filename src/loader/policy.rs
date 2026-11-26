@@ -1,0 +1,266 @@
+//! Eviction and prefetch policy, the default `Lru`, and a deterministic replay.
+
+use std::time::Duration;
+
+use super::ledger::{Access, Intent, Residency, ResidencyView, TensorId, TensorSpec, TensorState};
+use super::trace::{TraceKind, TraceSink};
+
+pub trait ResidencyPolicy: Send {
+    fn on_access(&mut self, id: TensorId, hit: bool, at: Duration);
+    fn on_evict(&mut self, id: TensorId);
+    /// The next tensor to evict among `view.evictable()`, or `None`. The ledger ignores any other
+    /// answer and evicts the lowest-id evictable tensor instead.
+    fn choose_victim(&mut self, view: &ResidencyView<'_>) -> Option<TensorId>;
+    /// Tensors worth warming after an access to `id`. Default: none.
+    fn prefetch_after(&mut self, _id: TensorId, _view: &ResidencyView<'_>) -> Vec<TensorId> {
+        Vec::new()
+    }
+}
+
+/// Least recently used. With `block_prefetch`, an access also asks for the rest of the tensor's
+/// `blk.N` group, so I/O goes per block while residency stays per tensor.
+#[derive(Debug)]
+pub struct Lru {
+    clock: u64,
+    /// Last-use stamp by tensor index. 0 means never used.
+    stamps: Vec<u64>,
+    block_prefetch: bool,
+}
+
+impl Default for Lru {
+    fn default() -> Self {
+        Self {
+            clock: 0,
+            stamps: Vec::new(),
+            block_prefetch: true,
+        }
+    }
+}
+
+impl Lru {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn without_prefetch() -> Self {
+        Self {
+            block_prefetch: false,
+            ..Self::default()
+        }
+    }
+
+    fn touch(&mut self, id: TensorId) {
+        self.clock += 1;
+        let i = id.0 as usize;
+        if self.stamps.len() <= i {
+            self.stamps.resize(i + 1, 0);
+        }
+        self.stamps[i] = self.clock;
+    }
+
+    fn stamp(&self, id: TensorId) -> u64 {
+        self.stamps.get(id.0 as usize).copied().unwrap_or(0)
+    }
+}
+
+impl ResidencyPolicy for Lru {
+    fn on_access(&mut self, id: TensorId, _hit: bool, _at: Duration) {
+        self.touch(id);
+    }
+
+    fn on_evict(&mut self, id: TensorId) {
+        if let Some(s) = self.stamps.get_mut(id.0 as usize) {
+            *s = 0;
+        }
+    }
+
+    fn choose_victim(&mut self, view: &ResidencyView<'_>) -> Option<TensorId> {
+        view.evictable().min_by_key(|&id| (self.stamp(id), id))
+    }
+
+    /// The cold rest of the group, in id order, cut off where the whole group would stop fitting
+    /// in the budget. Each is stamped as just used, so warming one sibling does not evict another.
+    fn prefetch_after(&mut self, id: TensorId, view: &ResidencyView<'_>) -> Vec<TensorId> {
+        if !self.block_prefetch {
+            return Vec::new();
+        }
+        let mut room = view.budget_pages().saturating_sub(view.pages(id));
+        let mut siblings = Vec::new();
+        for &t in view.group_members(id) {
+            if t == id || view.state(t) != TensorState::Cold {
+                continue;
+            }
+            match room.checked_sub(view.pages(t)) {
+                Some(left) => room = left,
+                None => break,
+            }
+            siblings.push(t);
+        }
+        for &t in &siblings {
+            self.touch(t);
+        }
+        siblings
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct HitStats {
+    pub hits: u64,
+    /// Accesses that read from disk, plus `rejected`.
+    pub misses: u64,
+    /// Accesses that could not be admitted at all (a tensor over the budget).
+    pub rejected: u64,
+    pub prefetches: u64,
+    pub evictions: u64,
+}
+
+impl HitStats {
+    pub fn accesses(&self) -> u64 {
+        self.hits + self.misses
+    }
+
+    pub fn hit_rate(&self) -> f64 {
+        if self.accesses() == 0 {
+            0.0
+        } else {
+            self.hits as f64 / self.accesses() as f64
+        }
+    }
+}
+
+/// Replays `accesses` through the ledger on one thread. Each access pins the tensor, warms the
+/// policy's prefetch candidates while it is pinned, then unpins. No clock: `at` is the access
+/// index in nanoseconds. Same inputs, same result.
+pub fn simulate(
+    policy: Box<dyn ResidencyPolicy>,
+    tensors: &[TensorSpec],
+    accesses: &[TensorId],
+    budget: u64,
+) -> HitStats {
+    let mut ledger = Residency::new(tensors, budget, policy);
+    ledger.record(TraceSink::new());
+    let mut rejected = 0;
+    for (i, &id) in accesses.iter().enumerate() {
+        let at = Duration::from_nanos(i as u64);
+        match ledger.admit(id, Intent::Pin, at) {
+            Ok(Access::Hit { .. }) => {}
+            Ok(Access::Warm(_)) => {
+                ledger.warmed(id, at);
+            }
+            Ok(Access::Wait | Access::Skip) => {
+                unreachable!("one thread, and a pin is never skipped")
+            }
+            Err(_) => {
+                rejected += 1;
+                continue;
+            }
+        }
+        for t in ledger.prefetch_candidates(id) {
+            if let Ok(Access::Warm(_)) = ledger.admit(t, Intent::Prefetch, at) {
+                ledger.warmed(t, at);
+            }
+        }
+        ledger.unpin(id, at);
+    }
+    let mut stats = HitStats {
+        rejected,
+        ..HitStats::default()
+    };
+    for e in ledger
+        .take_trace()
+        .into_iter()
+        .flat_map(|t| t.events().to_vec())
+    {
+        match e.kind {
+            TraceKind::Hit => stats.hits += 1,
+            TraceKind::Miss => stats.misses += 1,
+            TraceKind::Prefetch => stats.prefetches += 1,
+            TraceKind::Evict => stats.evictions += 1,
+            TraceKind::Stolen => {}
+        }
+    }
+    stats.misses += rejected;
+    stats
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 8 blocks of 3 tensors, 4 pages each: 96 pages, swept in order.
+    fn sweep(passes: usize) -> (Vec<TensorSpec>, Vec<TensorId>) {
+        let specs = TensorSpec::packed((0..24).map(|i| (4, Some(i / 3))));
+        let pass: Vec<TensorId> = (0..24).map(TensorId).collect();
+        (specs, pass.repeat(passes))
+    }
+
+    const BUDGET: u64 = 40 * super::super::ledger::PAGE_SIZE;
+
+    #[test]
+    fn lru_on_a_cyclic_sweep_larger_than_the_budget_never_hits() {
+        let (specs, accesses) = sweep(6);
+        let stats = simulate(Box::new(Lru::without_prefetch()), &specs, &accesses, BUDGET);
+        assert_eq!(stats.hits, 0);
+        assert_eq!(stats.misses, 24 * 6);
+    }
+
+    #[test]
+    fn block_prefetch_turns_most_of_the_sweep_into_hits() {
+        let (specs, accesses) = sweep(6);
+        let plain = simulate(Box::new(Lru::without_prefetch()), &specs, &accesses, BUDGET);
+        let block = simulate(Box::new(Lru::new()), &specs, &accesses, BUDGET);
+        // Each block costs one miss and two prefetched hits.
+        assert_eq!(block.hits, 2 * 8 * 6);
+        assert_eq!(block.misses, 8 * 6);
+        assert!(
+            block.hit_rate() > 0.6 && plain.hit_rate() == 0.0,
+            "{block:?} vs {plain:?}"
+        );
+    }
+
+    #[test]
+    fn a_sweep_that_fits_hits_after_the_first_pass() {
+        let (specs, accesses) = sweep(4);
+        let stats = simulate(
+            Box::new(Lru::without_prefetch()),
+            &specs,
+            &accesses,
+            96 * super::super::ledger::PAGE_SIZE,
+        );
+        assert_eq!((stats.misses, stats.hits, stats.evictions), (24, 72, 0));
+    }
+
+    #[test]
+    fn simulate_is_deterministic() {
+        let (specs, accesses) = sweep(5);
+        let run = || simulate(Box::new(Lru::new()), &specs, &accesses, BUDGET);
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn lru_evicts_the_least_recently_used() {
+        let specs = TensorSpec::packed([(1, None), (1, None), (1, None)]);
+        let accesses = [0, 1, 0, 2, 1].map(TensorId);
+        // Room for two. Access 2 evicts tensor 1 (older than 0), so the final access to 1 misses.
+        let stats = simulate(
+            Box::new(Lru::without_prefetch()),
+            &specs,
+            &accesses,
+            2 * super::super::ledger::PAGE_SIZE,
+        );
+        assert_eq!((stats.hits, stats.misses, stats.evictions), (1, 4, 2));
+    }
+
+    #[test]
+    fn an_oversized_tensor_counts_as_a_rejected_miss() {
+        let specs = TensorSpec::packed([(1, None), (9, None)]);
+        let accesses = [0, 1, 0].map(TensorId);
+        let stats = simulate(
+            Box::new(Lru::new()),
+            &specs,
+            &accesses,
+            2 * super::super::ledger::PAGE_SIZE,
+        );
+        assert_eq!((stats.hits, stats.misses, stats.rejected), (1, 2, 1));
+    }
+}

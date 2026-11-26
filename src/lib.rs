@@ -2,5 +2,6 @@
 
 pub mod bench;
 pub mod launches;
+pub mod loader;
 pub mod pressure;
 pub mod stats;
