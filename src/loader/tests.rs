@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 use super::policy::Lru;
 use super::trace::{TraceKind, TraceSink};
 use super::*;
+use crate::bench::release::Faults;
 use crate::gguf::testutil::{GgufBuilder, TempFile};
 use crate::gguf::{GgmlType, parse_reader};
+use crate::stats::{PressureLevel, SystemMemory};
 
 const MIB: u64 = 1 << 20;
 const BUDGET: u64 = 16 * MIB;
@@ -79,6 +81,16 @@ impl Fixture {
         .unwrap()
     }
 
+    fn open_with(&self, budget: u64, paths: Paths) -> Loader {
+        Loader::open_with(
+            self.file.path(),
+            Budget(Bytes(budget)),
+            Box::new(Lru::new()),
+            paths,
+        )
+        .unwrap()
+    }
+
     fn expected(&self, id: TensorId) -> &[u8] {
         let t = self.index.get(id);
         &self.bytes[t.offset as usize..(t.offset + t.len.0) as usize]
@@ -108,6 +120,14 @@ impl Fixture {
 
 fn resident(loader: &Loader) -> u64 {
     loader.resident_bytes().unwrap().0
+}
+
+/// The process's fault counters are shared by every test thread. Tests that count faults take
+/// this, so they do not count each other's.
+static FAULT_COUNTING: Mutex<()> = Mutex::new(());
+
+fn pressure_is_normal() -> bool {
+    SystemMemory::read().is_ok_and(|memory| memory.pressure == PressureLevel::Normal)
 }
 
 /// Runs `work` and fails if it takes longer than `limit`, which is what a deadlock looks like.
@@ -348,6 +368,43 @@ fn audit_finds_pages_the_kernel_took_and_the_next_get_reads_them_back() {
 }
 
 #[test]
+fn a_hit_reads_back_pages_the_kernel_took_with_pread_without_an_audit() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let id = fx.index.by_name("blk.3.attn_q.weight").unwrap();
+    drop(loader.get(id).unwrap());
+    // The kernel takes the first MiB of the tensor. No audit runs, so the get itself must notice.
+    let first = (fx.index.get(id).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    loader.map.invalidate(first..first + MIB as usize).unwrap();
+
+    let _alone = FAULT_COUNTING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let calm = pressure_is_normal();
+    let before = Faults::now();
+    let guard = loader.get(id).unwrap();
+    // Probe before reading any bytes: a read through the mapping would fault the pages in.
+    let stolen = loader.audit().unwrap().stolen.0;
+    assert_eq!(&guard[..], fx.expected(id));
+    let faults = Faults::now().since(before);
+
+    // Under pressure the kernel may take pages again between the get and the audit, or during
+    // the read, so both checks are asserted only when pressure stayed normal throughout.
+    if calm && pressure_is_normal() {
+        assert_eq!(faults.major, 0, "the guard's reads faulted from disk");
+        assert_eq!(
+            stolen, 0,
+            "the get returned a guard over {stolen} bytes that are out of RAM"
+        );
+    } else {
+        eprintln!(
+            "pressure was not normal: {} major faults and {stolen} stolen bytes not asserted",
+            faults.major
+        );
+    }
+}
+
+#[test]
 fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
     // The audit found the first MiB of a resident tensor missing. Thread A's get took those pages
     // from the ledger to read them back and has not yet. Were thread B's get of the same tensor
@@ -389,7 +446,7 @@ fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
 }
 
 #[test]
-fn a_failed_rewarm_does_not_leave_later_gets_waiting_on_it() {
+fn a_failed_rewarm_hands_its_pages_back_so_a_later_get_retries_them() {
     let fx = Fixture::new();
     let loader = Arc::new(fx.open(BUDGET));
     let late = fx.index.by_name("blk.13.ffn_up.weight").unwrap();
@@ -399,18 +456,117 @@ fn a_failed_rewarm_does_not_leave_later_gets_waiting_on_it() {
     assert!(loader.audit().unwrap().stolen.0 >= MIB - PAGE_SIZE);
     // Break the loader's contract on purpose, as `a_failed_read_uncharges_the_tensor_...` does:
     // cut the file under it, so the `pread` of the stolen pages fails.
-    std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .open(fx.file.path())
-        .unwrap()
-        .set_len(fx.index.file_len().0 / 2)
         .unwrap();
-    assert!(matches!(loader.get(late), Err(LoadError::Io(_))));
-    // The failed get must have ended its rewarm. Nothing is left to read, so this one is a plain
-    // hit.
-    within(Duration::from_secs(10), move || {
-        assert!(loader.get(late).is_ok());
-    });
+    let cut = fx.index.file_len().0 / 2;
+    file.set_len(cut).unwrap();
+
+    // Each get must read the pages back again, so each fails again, and none waits on the one
+    // before it.
+    let outcomes = {
+        let loader = Arc::clone(&loader);
+        within(Duration::from_secs(10), move || {
+            [(); 3].map(|()| loader.get(late).map(|guard| guard.len()))
+        })
+    };
+    for (n, outcome) in outcomes.iter().enumerate() {
+        assert!(
+            matches!(outcome, Err(LoadError::Io(_))),
+            "get {n} after the failed rewarm returned {outcome:?}: it did not retry the pages"
+        );
+    }
+
+    // With the file whole again the next get reads them back and serves the right bytes.
+    file.set_len(fx.index.file_len().0).unwrap();
+    file.write_all_at(&fx.bytes[cut as usize..], cut).unwrap();
+    assert_eq!(&loader.get(late).unwrap()[..], fx.expected(late));
+}
+
+#[test]
+fn the_dontneed_eviction_path_leaves_evicted_pages_in_ram() {
+    let fx = Fixture::new();
+    let sweep = |evict| {
+        let loader = fx.open_with(
+            BUDGET,
+            Paths {
+                evict,
+                ..Paths::default()
+            },
+        );
+        let calm = pressure_is_normal();
+        for id in fx.ids() {
+            drop(loader.get(id).unwrap());
+        }
+        assert!(loader.usage().charged <= BUDGET);
+        (resident(&loader), calm && pressure_is_normal())
+    };
+
+    let (invalidated, _) = sweep(Evict::Invalidate);
+    assert!(invalidated <= BUDGET + SLACK, "{invalidated} in RAM");
+    // Other processes may take pages under pressure, so what stays in RAM is checked only while it
+    // stays normal.
+    let (kept, calm) = sweep(Evict::DontNeed);
+    if calm {
+        assert!(
+            kept > 2 * BUDGET,
+            "{kept} in RAM after a sweep of the {} byte file, of which the ledger charges {BUDGET}",
+            fx.index.file_len().0
+        );
+    } else {
+        eprintln!("pressure was not normal: {kept} bytes in RAM not asserted");
+    }
+}
+
+/// Gets `id` through a loader with `warm`, then reads the guard's bytes. Returns the bytes of the
+/// file in RAM before that read, the major faults the read took, and whether pressure stayed
+/// normal throughout.
+fn first_read(fx: &Fixture, id: TensorId, warm: Warm) -> (u64, u64, bool) {
+    let loader = fx.open_with(
+        BUDGET,
+        Paths {
+            warm,
+            ..Paths::default()
+        },
+    );
+    let calm = pressure_is_normal();
+    let guard = loader.get(id).unwrap();
+    let in_ram = resident(&loader);
+    let before = Faults::now();
+    assert_eq!(&guard[..], fx.expected(id));
+    let faults = Faults::now().since(before);
+    (in_ram, faults.major, calm && pressure_is_normal())
+}
+
+#[test]
+fn the_fault_warm_path_reads_nothing_so_the_guards_reads_fault_from_disk() {
+    let fx = Fixture::new();
+    let id = fx.matrices()[4];
+    let len = fx.index.get(id).len.0;
+    let _alone = FAULT_COUNTING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let (pread_in_ram, pread_faults, pread_calm) = first_read(&fx, id, Warm::Pread);
+    let (fault_in_ram, fault_faults, fault_calm) = first_read(&fx, id, Warm::Fault);
+
+    // Nothing but a read can bring the pages in, so this holds at any pressure.
+    assert!(
+        fault_in_ram <= SLACK,
+        "{fault_in_ram} in RAM before any read"
+    );
+    if pread_calm && fault_calm {
+        assert!(pread_in_ram >= len, "{pread_in_ram} in RAM after the get");
+        assert_eq!(pread_faults, 0, "the pread path's reads faulted from disk");
+        assert!(
+            fault_faults > 0,
+            "the fault path's reads never went to disk"
+        );
+    } else {
+        eprintln!(
+            "pressure was not normal: {pread_faults} and {fault_faults} major faults not asserted"
+        );
+    }
 }
 
 #[test]
