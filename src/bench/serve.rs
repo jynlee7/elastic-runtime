@@ -418,7 +418,7 @@ impl Sampler<'_> {
             charged: Bytes(self.loader.usage().charged),
             footprint: self_footprint()?,
             free: system.free.to_bytes(system.page_size),
-            major_faults: Faults::now().major - self.faults_at_open,
+            major_faults: Faults::now().major.saturating_sub(self.faults_at_open),
         });
         Ok(())
     }
@@ -426,6 +426,12 @@ impl Sampler<'_> {
 
 /// Runs the reference pass and `config.passes` passes, calling `on_pass` after each.
 pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result<Report> {
+    if config.stride == 0 || config.passes == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "stride and passes must be at least 1",
+        ));
+    }
     let before = SystemMemory::read()?;
     let hash_gib_per_s = hash_speed();
     let index = crate::gguf::parse(&File::open(&config.model)?).map_err(io::Error::other)?;

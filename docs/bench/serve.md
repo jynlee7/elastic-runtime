@@ -54,7 +54,7 @@ The stride is 1, which samples after every get. A whole-file `mincore` took 50 m
 
 ## Results
 
-`serve.json` is the median stride-1 run (run 3). Its criteria:
+`serve-loaded.json` is the median stride-1 run (run 3) from these loaded runs. Its criteria:
 
 | criterion | value | limit | result |
 |---|---|---|---|

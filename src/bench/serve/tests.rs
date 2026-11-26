@@ -228,3 +228,20 @@ fn the_fault_control_holds_only_if_throughput_and_faults_both_fail() {
         &criteria(false, true)
     ));
 }
+
+#[test]
+fn a_zero_stride_or_pass_count_is_an_error_not_a_panic() {
+    let file = model();
+    for (stride, passes) in [(0, 2), (1, 0)] {
+        let config = Config {
+            model: file.path().to_owned(),
+            budget: BUDGET,
+            passes,
+            evict: Evict::Invalidate,
+            warm: Warm::Pread,
+            stride,
+        };
+        let err = run(&config, |_, _| {}).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+}
