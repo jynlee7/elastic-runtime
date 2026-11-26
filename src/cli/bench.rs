@@ -7,7 +7,7 @@ use std::{
 
 use elastic::{
     bench::{
-        prefetch,
+        pair, prefetch,
         release::{self, Config, Mechanism},
         serve, synth,
         warm::{self, Evict, HogSpec, Warm},
@@ -37,12 +37,23 @@ enum Bench {
     Prefetch(PrefetchArgs),
     /// Write a synthetic 8B-shaped GGUF of a chosen size to disk without holding it in memory.
     Synth(SynthArgs),
+    /// Stage 3 unit 2: whether shrinking the loader lets a second process allocate without swap
+    /// growing, against control runs that do not shrink.
+    Pair(PairArgs),
     /// Helper for `bench warm --hog`: holds and keeps writing anonymous memory until stdin
     /// closes.
     #[command(hide = true)]
     Hog {
         #[arg(long, value_name = "MiB")]
         mib: u64,
+    },
+    /// Helper for `bench pair`: fills anonymous memory with incompressible data, holds it, exits.
+    #[command(hide = true)]
+    Alloc {
+        #[arg(long, value_name = "MiB")]
+        mib: u64,
+        #[arg(long, value_name = "ms")]
+        hold_ms: u64,
     },
 }
 
@@ -130,6 +141,28 @@ struct SynthArgs {
     size: u64,
 }
 
+#[derive(clap::Args)]
+struct PairArgs {
+    /// The GGUF model file, larger than the budget. `elastic bench synth` writes one.
+    #[arg(long, value_name = "GGUF")]
+    model: PathBuf,
+    /// The runtime's budget before the shrink.
+    #[arg(long, value_name = "MiB", default_value_t = 5120)]
+    budget: u64,
+    /// The budget after the shrink (default: the larger of the largest tensor and 256 MiB).
+    #[arg(long, value_name = "MiB")]
+    floor: Option<u64>,
+    /// How much the second process allocates.
+    #[arg(long, value_name = "MiB", default_value_t = 4096)]
+    alloc: u64,
+    /// Control and shrink pairs, alternated.
+    #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..))]
+    pairs: u64,
+    /// Also write the full report, every sample included, as JSON to this file.
+    #[arg(long, value_name = "PATH")]
+    json: Option<PathBuf>,
+}
+
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     match args.bench {
         Bench::Release(args) => run_release(args),
@@ -137,7 +170,12 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         Bench::Serve(args) => run_serve(args),
         Bench::Prefetch(args) => run_prefetch(args),
         Bench::Synth(args) => run_synth(args),
+        Bench::Pair(args) => run_pair(args),
         Bench::Hog { mib } => Ok(warm::hog(Bytes(mib << 20))?),
+        Bench::Alloc { mib, hold_ms } => Ok(pair::alloc(
+            Bytes(mib << 20),
+            std::time::Duration::from_millis(hold_ms),
+        )?),
     }
 }
 
@@ -289,4 +327,42 @@ fn run_synth(args: SynthArgs) -> Result<(), Box<dyn Error>> {
     let report = synth::run(&args.out, Bytes(args.size << 20))?;
     writeln!(io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
     Ok(())
+}
+
+fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
+    warn_if_pressured()?;
+    let config = pair::Config {
+        model: args.model,
+        budget: Bytes(args.budget << 20),
+        floor: args.floor.map(|mib| Bytes(mib << 20)),
+        alloc: Bytes(args.alloc << 20),
+        pairs: args.pairs as usize,
+        exe: std::env::current_exe()?,
+    };
+    let mib = |b: Bytes| b.0 >> 20;
+    let report = pair::run(&config, |r| match (&r.measured, &r.void) {
+        (Some(m), void) => eprintln!(
+            "{:?}: swap growth {} MiB, idle drift {} MiB, free at alloc {} MiB, shrink {}, fill {:.0} ms, \
+             holder read {} MiB, errors {}{}",
+            r.arm,
+            mib(m.swap_growth),
+            mib(m.idle_drift),
+            mib(m.free_at_alloc),
+            m.shrink
+                .map_or("none".into(), |s| format!("{:.0} ms", s.took_ms)),
+            m.alloc_fill_ms,
+            mib(m.holder_disk_read),
+            r.hold.hash_mismatches + r.hold.get_errors,
+            void.as_deref().map_or(String::new(), |v| format!(", void: {v}")),
+        ),
+        (None, void) => eprintln!("{:?}: void: {}", r.arm, void.as_deref().unwrap_or("")),
+    })?;
+    if let Some(path) = args.json {
+        fs::write(path, serde_json::to_string_pretty(&report)?)?;
+    }
+    writeln!(io::stdout(), "{}", report.to_markdown())?;
+    match report.verdict {
+        pair::Verdict::Pass => Ok(()),
+        verdict => Err(format!("verdict {verdict:?}; see the table").into()),
+    }
 }

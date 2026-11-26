@@ -61,3 +61,14 @@ impl Faults {
         }
     }
 }
+
+/// The one-minute load average (`getloadavg`).
+pub fn load_average() -> io::Result<f64> {
+    let mut avg = [0f64; 1];
+    // SAFETY: getloadavg writes at most `nelem` doubles into the buffer.
+    if unsafe { libc::getloadavg(avg.as_mut_ptr(), 1) } == 1 {
+        Ok(avg[0])
+    } else {
+        Err(io::Error::other("getloadavg failed"))
+    }
+}
