@@ -58,10 +58,18 @@ const LABELS: [&str; 7] = [
     "Pages purgeable",
 ];
 
+/// Tests in this file run in parallel, and `self_footprint_tracks_touched_memory` touches and
+/// frees 256 MiB, which moves the system page counters the `vm_stat` comparison reads. Both take
+/// this lock so they never overlap (issue #10).
+static MEMORY_CHURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Another process allocating or freeing hundreds of MiB can swing a counter past both reads
 /// within one attempt, so a mismatch is retried. A reader that is actually wrong fails every time.
+/// On failure every counter is printed, so a CI failure shows whether the gap matches the
+/// speculative count (a different `vm_stat` definition) or churn.
 #[test]
 fn page_counts_match_vm_stat() {
+    let _serial = MEMORY_CHURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut last = String::new();
     for _ in 0..5 {
         let before = counters(&SystemMemory::read().unwrap());
@@ -83,7 +91,19 @@ fn page_counts_match_vm_stat() {
         if bad.is_empty() {
             return;
         }
-        last = bad.join("; ");
+        let all: Vec<String> = LABELS
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                format!(
+                    "{label} {}/{}..{}",
+                    count(&report, label),
+                    before[i],
+                    after[i]
+                )
+            })
+            .collect();
+        last = format!("{} [vm_stat/ours: {}]", bad.join("; "), all.join(", "));
     }
     panic!("no attempt matched vm_stat: {last}");
 }
@@ -120,6 +140,7 @@ fn total_and_swap_are_sane() {
 
 #[test]
 fn self_footprint_tracks_touched_memory() {
+    let _serial = MEMORY_CHURN.lock().unwrap_or_else(|e| e.into_inner());
     const SIZE: usize = 256 << 20;
     let before = self_footprint().unwrap().0;
     // Non-zero, varying bytes so the compressor cannot make the pages free.
