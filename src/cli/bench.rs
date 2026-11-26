@@ -8,10 +8,13 @@ use std::{
 
 use elastic::{
     bench::{
+        prefetch,
         release::{self, Config, Mechanism},
         serve::{self, hot},
+        synth,
         warm::{self, Evict, HogSpec, Warm},
     },
+    loader::policy::ReuseInterval,
     stats::{Bytes, PressureLevel, SystemMemory},
 };
 
@@ -31,6 +34,11 @@ enum Bench {
     /// The Stage 2 predicate: serve every tensor of a model file through a budget, several
     /// times, and check the bytes and the file's pages in RAM.
     Serve(ServeArgs),
+    /// The Stage 4 check: does the reuse-interval predictor beat LRU on the held-out traces?
+    /// Prints one row per trace and budget, and fails when the bar fails.
+    Prefetch(PrefetchArgs),
+    /// Write a synthetic 8B-shaped GGUF of a chosen size to disk without holding it in memory.
+    Synth(SynthArgs),
     /// Helper for `bench warm --hog`: holds and keeps writing anonymous memory until stdin
     /// closes.
     #[command(hide = true)]
@@ -128,11 +136,33 @@ enum Pattern {
     Hot,
 }
 
+#[derive(clap::Args)]
+struct PrefetchArgs {
+    /// Instead of the check, print this GGUF file's tensor table (name, offset, length) as TSV.
+    #[arg(long, value_name = "GGUF", conflicts_with = "json")]
+    dump_index: Option<PathBuf>,
+    /// Also write every row as JSON to this file.
+    #[arg(long, value_name = "PATH")]
+    json: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+struct SynthArgs {
+    /// Where to write the file. It must not exist.
+    #[arg(long, value_name = "PATH")]
+    out: PathBuf,
+    /// Approximate file size.
+    #[arg(long, value_name = "MiB", default_value_t = 6144)]
+    size: u64,
+}
+
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     match args.bench {
         Bench::Release(args) => run_release(args),
         Bench::Warm(args) => run_warm(args),
         Bench::Serve(args) => run_serve(args),
+        Bench::Prefetch(args) => run_prefetch(args),
+        Bench::Synth(args) => run_synth(args),
         Bench::Hog { mib } => Ok(warm::hog(Bytes(mib << 20))?),
     }
 }
@@ -329,4 +359,27 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     } else {
         Err("the run did not show what its mode requires; see the table".into())
     }
+}
+fn run_prefetch(args: PrefetchArgs) -> Result<(), Box<dyn Error>> {
+    if let Some(path) = args.dump_index {
+        write!(io::stdout(), "{}", prefetch::dump_index(&path)?)?;
+        return Ok(());
+    }
+    let rows = prefetch::run(prefetch::HELD_OUT, || Box::new(ReuseInterval::new()));
+    if let Some(path) = args.json {
+        fs::write(path, serde_json::to_string_pretty(&rows)?)?;
+    }
+    write!(io::stdout(), "{}", prefetch::to_markdown(&rows))?;
+    let failed = prefetch::check(&rows).len();
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("{failed} rows fail the bar; see the fails column").into())
+    }
+}
+
+fn run_synth(args: SynthArgs) -> Result<(), Box<dyn Error>> {
+    let report = synth::run(&args.out, Bytes(args.size << 20))?;
+    writeln!(io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
+    Ok(())
 }

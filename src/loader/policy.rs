@@ -117,6 +117,91 @@ impl ResidencyPolicy for Lru {
     }
 }
 
+/// Predicts each tensor's next use from its last reuse interval and evicts the one expected
+/// furthest away. On a cyclic sweep every interval is one sweep, so it evicts the most recently
+/// used tensor, as MRU does. A tensor overdue by more than `DEAD_AFTER` intervals is treated as
+/// dead and goes first, so the policy gives up a model that is no longer in use.
+///
+/// Time is the policy's own count of demand accesses, never `at`: in the loader `at` is wall
+/// time, which includes reads and pauses, and would make the predicted order depend on I/O speed.
+#[derive(Debug, Default)]
+pub struct ReuseInterval {
+    /// Demand accesses seen so far.
+    now: u64,
+    /// By tensor index. `None` until the first access.
+    seen: Vec<Option<Seen>>,
+}
+
+#[derive(Debug)]
+struct Seen {
+    /// Value of `now` at the tensor's last access.
+    last: u64,
+    /// Accesses between the tensor's last two accesses. `None` after one access.
+    interval: Option<u64>,
+}
+
+/// How far a tensor's next access is predicted to be, in accesses.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum NextUse {
+    Expected(u64),
+    /// Never reused, or overdue by more than `DEAD_AFTER` intervals.
+    Unknown,
+}
+
+/// A tensor this many intervals overdue is treated as dead until it is accessed again. Fixed
+/// before the first probe run, and not tuned since.
+const DEAD_AFTER: u64 = 2;
+
+impl ReuseInterval {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn seen(&self, id: TensorId) -> Option<&Seen> {
+        self.seen.get(id.0 as usize)?.as_ref()
+    }
+
+    fn next_use(&self, id: TensorId) -> NextUse {
+        let Some(&Seen {
+            last,
+            interval: Some(interval),
+        }) = self.seen(id)
+        else {
+            return NextUse::Unknown;
+        };
+        if self.now - last > DEAD_AFTER * interval {
+            NextUse::Unknown
+        } else {
+            NextUse::Expected((last + interval).max(self.now))
+        }
+    }
+}
+
+impl ResidencyPolicy for ReuseInterval {
+    fn on_access(&mut self, id: TensorId, _hit: bool, _at: Duration) {
+        self.now += 1;
+        let i = id.0 as usize;
+        if self.seen.len() <= i {
+            self.seen.resize_with(i + 1, || None);
+        }
+        let interval = self.seen[i].as_ref().map(|s| self.now - s.last);
+        self.seen[i] = Some(Seen {
+            last: self.now,
+            interval,
+        });
+    }
+
+    fn on_evict(&mut self, _id: TensorId) {}
+
+    /// The largest `(next use, last use, id)`: ties go to the most recently used tensor.
+    fn choose_victim(&mut self, view: &ResidencyView<'_>) -> Option<TensorId> {
+        view.evictable().max_by_key(|&id| {
+            let last = self.seen(id).map_or(0, |s| s.last);
+            (self.next_use(id), last, id)
+        })
+    }
+}
+
 /// Adds `span` to a set of disjoint page ranges, merging overlaps, and returns the set.
 fn add_pages(ranges: &mut Vec<Range<u64>>, span: Range<u64>) -> &[Range<u64>] {
     ranges.push(span);
@@ -231,7 +316,12 @@ pub fn simulate(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use crate::bench::prefetch::fixtures;
+    use crate::bench::prefetch::oracle::{Belady, Mru};
+    use crate::bench::prefetch::workload::{Workload, generate};
 
     /// 8 blocks of 3 tensors, 4 pages each: 96 pages, swept in order.
     fn sweep(passes: usize) -> (Vec<TensorSpec>, Vec<TensorId>) {
@@ -394,5 +484,100 @@ mod tests {
         let accesses = [0, 1, 0].map(TensorId);
         let stats = simulate(Box::new(Lru::new()), &specs, &accesses, 2 * PAGE_SIZE, 0);
         assert_eq!((stats.hits, stats.misses, stats.rejected), (1, 2, 1));
+    }
+
+    /// Replays `accesses` pinning one tensor at a time, with `at(i)` as access `i`'s timestamp,
+    /// and returns every victim the policy picked.
+    fn victims_with(at: impl Fn(usize) -> Duration) -> Vec<Option<TensorId>> {
+        struct Recorder(ReuseInterval, Arc<Mutex<Vec<Option<TensorId>>>>);
+        impl ResidencyPolicy for Recorder {
+            fn on_access(&mut self, id: TensorId, hit: bool, at: Duration) {
+                self.0.on_access(id, hit, at);
+            }
+            fn on_evict(&mut self, id: TensorId) {
+                self.0.on_evict(id);
+            }
+            fn choose_victim(&mut self, view: &ResidencyView<'_>) -> Option<TensorId> {
+                let victim = self.0.choose_victim(view);
+                self.1.lock().unwrap().push(victim);
+                victim
+            }
+        }
+        let (specs, mut accesses) = sweep(3);
+        // A second set, so tensors go dead part-way through.
+        accesses.extend((0..8).cycle().take(40).map(|i| TensorId(i * 3)));
+        let log = Arc::default();
+        let mut ledger = Residency::new(
+            &specs,
+            BUDGET,
+            Box::new(Recorder(ReuseInterval::new(), Arc::clone(&log))),
+        );
+        for (i, &id) in accesses.iter().enumerate() {
+            let at = at(i);
+            if let Ok(Access::Warm(_)) = ledger.admit(id, Intent::Pin, at) {
+                ledger.warmed(id, at);
+            }
+            ledger.unpin(id, at);
+        }
+        log.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn reuse_interval_is_within_two_points_of_belady_on_a_cyclic_sweep() {
+        let (specs, accesses) = sweep(20);
+        let run = |policy: Box<dyn ResidencyPolicy>| {
+            simulate(policy, &specs, &accesses, BUDGET, 48).hit_rate()
+        };
+        let reuse = run(Box::new(ReuseInterval::new()));
+        let belady = run(Box::new(Belady::new(&accesses, specs.len())));
+        let lru = run(Box::new(Lru::without_prefetch()));
+        assert!(reuse > 0.3 && lru == 0.0, "{reuse} vs lru {lru}");
+        assert!(belady - reuse <= 0.02, "{reuse} vs belady {belady}");
+    }
+
+    #[test]
+    fn reuse_interval_hits_after_the_working_set_changes_where_mru_never_does() {
+        let (_, a) = sweep(8);
+        // Set B is disjoint from set A: the same tensors shifted past it.
+        let specs = TensorSpec::packed((0..48).map(|i| (4, Some(i / 3))));
+        let b: Vec<TensorId> = a.iter().map(|id| TensorId(id.0 + 24)).collect();
+        let accesses: Vec<TensorId> = a.iter().chain(&b).copied().collect();
+        let run = |policy: Box<dyn ResidencyPolicy>| {
+            simulate(policy, &specs, &accesses, BUDGET, a.len()).hits
+        };
+        assert_eq!(run(Box::<Mru>::default()), 0);
+        assert!(run(Box::new(ReuseInterval::new())) > 0);
+    }
+
+    #[test]
+    fn reuse_interval_picks_the_same_victims_whatever_the_timestamps() {
+        let by_index = victims_with(|i| Duration::from_nanos(i as u64));
+        let irregular = victims_with(|i| Duration::from_millis(((i * i * 7919) % 10_007) as u64));
+        assert!(by_index.len() > 20, "{} victims", by_index.len());
+        assert_eq!(by_index, irregular);
+    }
+
+    /// Hit rates the design's probe printed for its predictor with eviction only, on `qmd` seed
+    /// 11 at 25%, 50% and 75% of the working set, scored after the first quarter.
+    #[test]
+    fn reuse_interval_reproduces_the_probes_qmd_hit_rates() {
+        let trace = generate(&fixtures(), Workload::Qmd, 11);
+        let warmup = trace.sweep_starts[trace
+            .sweep_starts
+            .partition_point(|&s| s < trace.accesses.len() / 4)];
+        for (pct, probe) in [(25, 0.258), (50, 0.683), (75, 0.971)] {
+            let stats = simulate(
+                Box::new(ReuseInterval::new()),
+                &trace.specs,
+                &trace.accesses,
+                trace.working_set * pct / 100,
+                warmup,
+            );
+            assert!(
+                (stats.hit_rate() - probe).abs() < 0.0015,
+                "{pct}%: {} vs probe {probe}",
+                stats.hit_rate()
+            );
+        }
     }
 }
