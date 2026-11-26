@@ -456,9 +456,10 @@ impl Loader {
         Bytes(self.reread.load(Ordering::Relaxed))
     }
 
-    /// Starts recording the ledger's events into `sink`, replacing any earlier sink.
-    pub fn record(&self, sink: TraceSink) {
-        self.lock().ledger.record(sink);
+    /// Starts recording the ledger's events into `sink`, replacing any earlier sink, which it
+    /// returns. No event falls between the two sinks.
+    pub fn record(&self, sink: TraceSink) -> Option<TraceSink> {
+        self.lock().ledger.record(sink)
     }
 
     /// Stops recording and returns the sink, so the caller can flush it or read its events.

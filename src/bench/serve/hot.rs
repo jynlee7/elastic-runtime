@@ -148,10 +148,19 @@ fn open(config: &Config, budget: Bytes) -> io::Result<Loader> {
     Loader::open_with(&config.model, Budget(budget), Box::new(Lru::new()), paths).map_err(load_err)
 }
 
-fn hits_and_misses(loader: &Loader) -> (u64, u64) {
-    let trace = loader.take_trace().unwrap_or_default();
+fn count_events(trace: &TraceSink) -> (u64, u64) {
     let count = |k| trace.events().iter().filter(|e| e.kind == k).count() as u64;
     (count(TraceKind::Hit), count(TraceKind::Miss))
+}
+
+fn hits_and_misses(loader: &Loader) -> (u64, u64) {
+    count_events(&loader.take_trace().unwrap_or_default())
+}
+
+/// Counts the events recorded so far and starts a fresh sink, so a long run keeps totals and
+/// not events.
+fn drain_hits_and_misses(loader: &Loader) -> (u64, u64) {
+    count_events(&loader.record(TraceSink::new()).unwrap_or_default())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -160,6 +169,10 @@ pub enum Check {
     Hashes,
     /// `get` errors other than `Pinned` and `TooLarge` at a shrunk budget.
     Errors,
+    /// Resizes that completed. A schedule that never resized proved nothing.
+    Resizes,
+    /// Gets the clients completed.
+    Reads,
     /// Hits over gets in the passes after the first.
     HitRate,
     /// The largest quiescent `mincore` minus `budget + still_pinned + 2 MiB`.
@@ -171,6 +184,8 @@ impl Check {
         match self {
             Self::Hashes => "hash mismatches",
             Self::Errors => "get errors other than Pinned or TooLarge after a shrink",
+            Self::Resizes => "completed resize steps",
+            Self::Reads => "successful client gets",
             Self::HitRate => "hit rate after the cold pass",
             Self::Resident => "quiescent mincore over budget + still_pinned + 2 MiB, max MiB",
         }
@@ -207,11 +222,17 @@ fn at_least(check: Check, value: f64, limit: f64) -> Criterion {
 /// criterion. The `MADV_DONTNEED` control must fail the `mincore` bound, or the bound proves
 /// nothing. The fault-warm control has no gated bound: its evidence is the major faults it reports.
 pub fn holds(evict: Evict, warm: Warm, criteria: &[Criterion]) -> bool {
+    let ran = criteria
+        .iter()
+        .filter(|c| matches!(c.check, Check::Resizes | Check::Reads))
+        .all(|c| c.pass);
     match (evict, warm) {
-        (Evict::Dontneed, _) => criteria
-            .iter()
-            .any(|c| c.check == Check::Resident && !c.pass),
-        (_, Warm::Fault) => true,
+        (Evict::Dontneed, _) => {
+            ran && criteria
+                .iter()
+                .any(|c| c.check == Check::Resident && !c.pass)
+        }
+        (_, Warm::Fault) => ran,
         _ => criteria.iter().all(|c| c.pass),
     }
 }
@@ -273,7 +294,7 @@ pub struct HotReport {
     pub holds: bool,
 }
 
-/// Invalidates one page in every `every` that lies in some tensor's span, through a mapping of
+/// Invalidates one page in every `every` that lies in some of `tensors`' spans, through a mapping of
 /// the bench's own. Returns the bytes invalidated and the bytes of them `mincore` still finds.
 fn steal(
     map: &FileMap,
@@ -338,6 +359,8 @@ pub fn run_hot(
     let loader = open(config, config.budget)?;
     let thief = FileMap::map(&File::open(&config.model)?, model.file.0 as usize)?;
     let set = hot_set(&model.tensors, loader.usage().budget);
+    // Only hot pages are reread, so only they are stolen and counted.
+    let hot: Vec<_> = set.iter().map(|&i| model.tensors[i].clone()).collect();
     let largest = *set
         .iter()
         .max_by_key(|&&i| model.tensors[i].1.len)
@@ -364,8 +387,7 @@ pub fn run_hot(
             system: SystemMemory::read()?,
         };
         if n >= 2 && steal_every > 0 {
-            (pass.stolen, pass.stolen_in_ram) =
-                steal(&thief, &model.tensors, steal_every, model.file.0)?;
+            (pass.stolen, pass.stolen_in_ram) = steal(&thief, &hot, steal_every, model.file.0)?;
         }
         let reread_before = loader.reread();
         let mut gets = Vec::with_capacity(set.len());
@@ -575,10 +597,10 @@ pub fn run_resize(
     cycle: Cycle,
     mut on_step: impl FnMut(&Step),
 ) -> io::Result<ResizeReport> {
-    if cycle.floor.0 >= config.budget.0 || cycle.every.is_zero() {
+    if cycle.floor.0 >= config.budget.0 || cycle.every.is_zero() || cycle.every > cycle.length {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the floor must be below the budget, and the period above 0",
+            "the floor must be below the budget, and the period above 0 and within the run's length",
         ));
     }
     let before = SystemMemory::read()?;
@@ -588,6 +610,7 @@ pub fn run_resize(
     let gate = RwLock::new(());
     let stop = AtomicBool::new(false);
     let steps = Mutex::new(Vec::new());
+    let (mut hits, mut misses) = (0u64, 0u64);
 
     let clients = thread::scope(|s| -> io::Result<Vec<Client>> {
         let clients: Vec<_> = (0..CLIENTS)
@@ -638,6 +661,9 @@ pub fn run_resize(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(step);
+                let (h, m) = drain_hits_and_misses(&loader);
+                hits += h;
+                misses += m;
                 k += 1;
             }
             Ok(())
@@ -652,13 +678,20 @@ pub fn run_resize(
     })?;
 
     let steps = steps.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let (hits, misses) = hits_and_misses(&loader);
+    let (h, m) = hits_and_misses(&loader);
+    let (hits, misses) = (hits + h, misses + m);
     let mut errors = Errors::default();
     for c in &clients {
         errors.add(&c.errors);
     }
     let excess = steps.iter().map(Step::excess).max().unwrap_or_default();
     let criteria = vec![
+        at_least(Check::Resizes, steps.len() as f64, 1.0),
+        at_least(
+            Check::Reads,
+            clients.iter().map(|c| c.gets).sum::<u64>() as f64,
+            1.0,
+        ),
         at_most(
             Check::Hashes,
             clients.iter().map(|c| c.mismatches).sum::<u64>() as f64,

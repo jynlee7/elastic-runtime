@@ -121,6 +121,11 @@ fn resizing_under_two_clients_keeps_bytes_right_and_ram_under_budget() {
         );
     }
     assert!(report.clients.iter().all(|c| c.gets > 0));
+    assert!(passes(&report.criteria, Check::Resizes));
+    assert!(passes(&report.criteria, Check::Reads));
+    // Draining the trace at every step must lose no event: each successful get is a hit or a miss.
+    let gets: u64 = report.clients.iter().map(|c| c.gets).sum();
+    assert_eq!(report.hits + report.misses, gets);
 }
 
 #[test]
@@ -171,6 +176,14 @@ fn bad_schedules_are_errors_not_panics() {
     };
     let err = run_resize(&c, floor_above, |_| {}).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    // A period longer than the run would skip every resize and pass on no readings.
+    let too_long = Cycle {
+        every: Duration::from_millis(200),
+        floor: Bytes(12 * MIB),
+        length: Duration::ZERO,
+    };
+    let err = run_resize(&c, too_long, |_| {}).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     let err = run_hot(&c, 1, 4, |_, _| {}).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 }
@@ -197,4 +210,54 @@ fn only_a_too_large_at_a_shrunk_budget_is_explained_by_a_resize() {
     errors.count(too_large(full.0), full);
     errors.count(LoadError::Io(io::Error::other("disk")), full);
     assert_eq!(errors.unexplained(), 2);
+}
+
+#[test]
+fn a_run_with_no_resizes_or_reads_does_not_hold() {
+    let c = |check, value| at_least(check, value, 1.0);
+    let ok = [c(Check::Resizes, 1.0), c(Check::Reads, 1.0)];
+    let none = [c(Check::Resizes, 0.0), c(Check::Reads, 0.0)];
+    for (evict, warm) in [
+        (Evict::Invalidate, Warm::Pread),
+        (Evict::Invalidate, Warm::Fault),
+    ] {
+        assert!(holds(evict, warm, &ok));
+        assert!(!holds(evict, warm, &none));
+    }
+    let resident_fails = Criterion {
+        check: Check::Resident,
+        value: 1.0,
+        limit: 0.0,
+        pass: false,
+    };
+    assert!(!holds(
+        Evict::Dontneed,
+        Warm::Pread,
+        &[none[0], none[1], resident_fails]
+    ));
+}
+
+#[test]
+fn stealing_stays_inside_the_hot_set() {
+    let file = model();
+    // 4 MiB leaves the 8 MiB embedding out of the hot set.
+    let report = run_hot(
+        &config(&file, 4 * MIB, Evict::Invalidate, Warm::Pread),
+        4,
+        1,
+        |_, _| {},
+    )
+    .unwrap();
+    assert!(report.hot_tensors < report.tensors);
+    for p in &report.passes[2..] {
+        // Every page is stolen at `every` 1, so the count is the hot set's pages, at most its
+        // bytes plus one page of slack per tensor for shared boundaries.
+        assert!(p.stolen.0 > 0);
+        assert!(
+            p.stolen.0 <= report.hot_bytes.0 + report.hot_tensors as u64 * PAGE_SIZE,
+            "stole {:?} from a hot set of {:?}",
+            p.stolen,
+            report.hot_bytes
+        );
+    }
 }
