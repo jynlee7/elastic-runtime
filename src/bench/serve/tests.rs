@@ -91,7 +91,7 @@ fn the_hash_is_the_same_in_chunks_and_sees_one_changed_byte() {
 }
 
 /// One 8 MiB embedding, then 14 blocks of a 4 KiB norm and two 2 MiB matrices: just over 64 MiB.
-fn model() -> TempFile {
+pub(in crate::bench::serve) fn model() -> TempFile {
     let mut builder = GgufBuilder::new().tensor("token_embd.weight", GgmlType::F32, &[1024, 2048]);
     for b in 0..14 {
         builder = builder

@@ -426,8 +426,8 @@ impl Residency {
         }
     }
 
-    pub fn record(&mut self, sink: TraceSink) {
-        self.trace = Some(sink);
+    pub fn record(&mut self, sink: TraceSink) -> Option<TraceSink> {
+        self.trace.replace(sink)
     }
 
     pub fn take_trace(&mut self) -> Option<TraceSink> {

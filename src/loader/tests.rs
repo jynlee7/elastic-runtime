@@ -386,6 +386,12 @@ fn a_hit_reads_back_pages_the_kernel_took_with_pread_without_an_audit() {
     // Probe before reading any bytes: a read through the mapping would fault the pages in.
     let stolen = loader.audit().unwrap().stolen.0;
     assert_eq!(&guard[..], fx.expected(id));
+    // The kernel can only take more under pressure, so this holds at any pressure.
+    assert!(
+        loader.reread().0 >= MIB - PAGE_SIZE,
+        "{:?}",
+        loader.reread()
+    );
     let faults = Faults::now().since(before);
 
     // Under pressure the kernel may take pages again between the get and the audit, or during
