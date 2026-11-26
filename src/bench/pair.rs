@@ -56,6 +56,8 @@ const MIN_FLOOR: Bytes = Bytes(256 * MIB);
 pub const MAX_IDLE_DRIFT: Bytes = Bytes(128 * MIB);
 /// A session with more void runs than this fails.
 pub const MAX_VOID_RUNS: usize = 2;
+/// Valid runs a session needs in each arm (section 4 of the design) before it can pass.
+pub const REQUIRED_RUNS: usize = 5;
 pub const MAX_MAIN_MEDIAN: Bytes = Bytes(64 * MIB);
 pub const MAX_MAIN_RUN: Bytes = Bytes(256 * MIB);
 /// Below this the controls could not have failed, so the session is void.
@@ -149,6 +151,8 @@ pub struct Measured {
     pub alloc_fill_ms: f64,
     /// The allocator's own footprint once it filled its memory.
     pub alloc_footprint: Bytes,
+    /// Successful `get`s the hold client completed while the allocation ran.
+    pub gets_in_alloc: u64,
     pub swap_growth: Bytes,
     pub peak_pressure: PressureLevel,
     /// Bytes this process read from storage from `t0` to the end, which is the hold client's reads
@@ -185,6 +189,8 @@ impl Run {
 pub enum Verdict {
     Pass,
     Fail,
+    /// Fewer than [`REQUIRED_RUNS`] valid runs in an arm, so nothing can be concluded.
+    Incomplete,
     /// The controls did not grow swap enough for the check to fail.
     Void,
 }
@@ -225,17 +231,7 @@ pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> 
     let largest = hot.iter().map(|&(_, len)| len).max().unwrap_or(0);
     let floor = config.floor.unwrap_or(Bytes(largest.max(MIN_FLOOR.0)));
     let file_len = index.file_len();
-    if config.budget.0 >= file_len.0 || floor >= config.budget {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "need floor < budget < file length; got {} < {} < {} MiB",
-                floor.0 / MIB,
-                config.budget.0 / MIB,
-                file_len.0 / MIB
-            ),
-        ));
-    }
+    validate(&hot, floor, config.budget, file_len)?;
 
     let mut runs = Vec::new();
     for _ in 0..config.pairs {
@@ -268,9 +264,38 @@ pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> 
     })
 }
 
+/// Rejects sizes that cannot make a run: the floor must serve at least the first tensor, or the
+/// hold client has nothing to read after the shrink.
+fn validate(
+    hot: &[(TensorId, u64)],
+    floor: Bytes,
+    budget: Bytes,
+    file_len: Bytes,
+) -> io::Result<()> {
+    let invalid = |msg: String| Err(io::Error::new(io::ErrorKind::InvalidInput, msg));
+    if budget.0 >= file_len.0 || floor >= budget {
+        return invalid(format!(
+            "need floor < budget < file length; got {} < {} < {} MiB",
+            floor.0 / MIB,
+            budget.0 / MIB,
+            file_len.0 / MIB
+        ));
+    }
+    if fitting(hot, floor.0).is_empty() {
+        return invalid(format!(
+            "floor {} MiB is smaller than the first tensor ({} MiB), so the hold client would \
+             have nothing to read after the shrink",
+            floor.0 / MIB,
+            hot.first().map_or(0, |&(_, len)| len.div_ceil(MIB))
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct HoldCounters {
     passes: AtomicU64,
+    gets: AtomicU64,
     mismatches: AtomicU64,
     errors: AtomicU64,
     first_error: Mutex<Option<String>>,
@@ -297,7 +322,7 @@ fn run_one(
         let (measured, samples) = match warm {
             Ok((_, _, true)) => {
                 let sampler = s.spawn(|| sample(start, &stop_sampler));
-                let measured = measure(config, floor, arm, &loader, start);
+                let measured = measure(config, floor, arm, &loader, start, &counters);
                 stop_sampler.store(true, Ordering::Relaxed);
                 let samples = sampler.join().expect("sampler panicked");
                 (Some(measured), samples)
@@ -343,10 +368,15 @@ fn run_one(
             warm_ms / 1e3
         ))
     } else {
-        measured
-            .as_ref()
-            .filter(|m| m.idle_drift > MAX_IDLE_DRIFT)
-            .map(|m| format!("idle drift {} MiB", m.idle_drift.0 / MIB))
+        measured.as_ref().and_then(|m| {
+            if m.idle_drift > MAX_IDLE_DRIFT {
+                Some(format!("idle drift {} MiB", m.idle_drift.0 / MIB))
+            } else if m.gets_in_alloc == 0 {
+                Some("the hold client completed no gets during the allocation".into())
+            } else {
+                None
+            }
+        })
     };
     Ok(Run {
         arm,
@@ -383,6 +413,7 @@ fn measure(
     arm: Arm,
     loader: &Loader,
     start: Instant,
+    counters: &HoldCounters,
 ) -> io::Result<Measured> {
     let idle_start_ms = ms(start.elapsed());
     thread::sleep(IDLE);
@@ -408,8 +439,10 @@ fn measure(
     let free_at_alloc = Sample::read(start)?.free;
 
     let alloc_start_ms = ms(start.elapsed());
+    let gets_before = counters.gets.load(Ordering::Relaxed);
     let (alloc_fill_ms, alloc_footprint) = allocate(config)?;
     let alloc_end_ms = ms(start.elapsed());
+    let gets_in_alloc = counters.gets.load(Ordering::Relaxed) - gets_before;
     thread::sleep(AFTER_ALLOC);
     let end_ms = ms(start.elapsed());
     let disk_after = process_disk_read(std::process::id().cast_signed())?;
@@ -430,6 +463,7 @@ fn measure(
         free_at_alloc,
         alloc_fill_ms,
         alloc_footprint,
+        gets_in_alloc,
         swap_growth: Bytes(0),
         peak_pressure: at_t0.pressure,
         holder_disk_read: Bytes(disk_after.0.saturating_sub(disk_before.0)),
@@ -490,6 +524,7 @@ fn hold(loader: &Loader, hot: &[(TensorId, u64)], stop: &AtomicBool, counters: &
             }
             match loader.get(id) {
                 Ok(guard) => {
+                    counters.gets.fetch_add(1, Ordering::Relaxed);
                     let h = hash(&guard);
                     match hashes[id.0 as usize] {
                         None => hashes[id.0 as usize] = Some(h),
@@ -577,6 +612,10 @@ fn mib(b: Bytes) -> f64 {
     b.0 as f64 / MIB as f64
 }
 
+const CONTROL_GROWTH: &str = "median swap growth, control runs";
+const VALID_SHRINKS: &str = "valid shrink runs";
+const VALID_CONTROLS: &str = "valid control runs";
+
 /// The criteria of section 4 of the stage 3 design that this bench can check, and the verdict.
 pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
     let growth = |arm: Arm| {
@@ -610,6 +649,12 @@ pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
         .filter(|r| r.hold.hash_mismatches > 0 || r.hold.get_errors > 0)
         .count();
 
+    let valid = |arm: Arm| {
+        runs.iter()
+            .filter(|r| r.arm == arm && r.counted().is_some())
+            .count()
+    };
+    let (valid_shrinks, valid_controls) = (valid(Arm::Shrink), valid(Arm::Control));
     let controls_could_fail = control.is_some_and(|s| s.median >= mib(MIN_CONTROL_MEDIAN));
     let criteria = vec![
         Criterion {
@@ -625,13 +670,25 @@ pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
             pass: main.is_some_and(|s| s.max <= mib(MAX_MAIN_RUN)),
         },
         Criterion {
-            name: "median swap growth, control runs",
+            name: CONTROL_GROWTH,
             value: shown(control),
             limit: format!(
                 "≥ {} MiB, or the session is void",
                 MIN_CONTROL_MEDIAN.0 / MIB
             ),
             pass: controls_could_fail,
+        },
+        Criterion {
+            name: VALID_SHRINKS,
+            value: valid_shrinks.to_string(),
+            limit: format!("≥ {REQUIRED_RUNS}"),
+            pass: valid_shrinks >= REQUIRED_RUNS,
+        },
+        Criterion {
+            name: VALID_CONTROLS,
+            value: valid_controls.to_string(),
+            limit: format!("≥ {REQUIRED_RUNS}"),
+            pass: valid_controls >= REQUIRED_RUNS,
         },
         Criterion {
             name: "void runs",
@@ -658,14 +715,17 @@ pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
             pass: over_floor == 0,
         },
     ];
-    // Weak controls void the session only when every other criterion passes.
+    // Too few valid runs or weak controls end the session short of a verdict only when every
+    // other criterion passes.
     let others_pass = criteria
         .iter()
-        .all(|c| c.pass || c.name.ends_with("control runs"));
-    let verdict = match (others_pass, controls_could_fail) {
-        (false, _) => Verdict::Fail,
-        (true, false) => Verdict::Void,
-        (true, true) => Verdict::Pass,
+        .all(|c| c.pass || [CONTROL_GROWTH, VALID_SHRINKS, VALID_CONTROLS].contains(&c.name));
+    let complete = valid_shrinks >= REQUIRED_RUNS && valid_controls >= REQUIRED_RUNS;
+    let verdict = match (others_pass, complete, controls_could_fail) {
+        (false, _, _) => Verdict::Fail,
+        (true, false, _) => Verdict::Incomplete,
+        (true, true, false) => Verdict::Void,
+        (true, true, true) => Verdict::Pass,
     };
     (criteria, verdict)
 }
@@ -770,6 +830,7 @@ mod tests {
                 free_at_alloc: Bytes(0),
                 alloc_fill_ms: 0.0,
                 alloc_footprint: Bytes(0),
+                gets_in_alloc: 100,
                 swap_growth: Bytes(growth_mib * MIB),
                 peak_pressure: PressureLevel::Normal,
                 holder_disk_read: Bytes(0),
@@ -825,6 +886,35 @@ mod tests {
         let mut runs = session([300, 700, 1100, 400, 1000], [0, 0, 0, 0, 0]);
         runs[1].measured.as_mut().unwrap().resident_at_alloc = Bytes(FLOOR.0 + 3 * MIB);
         assert_eq!(judge(&runs, FLOOR).1, Verdict::Fail);
+    }
+
+    #[test]
+    fn too_few_valid_runs_are_incomplete_never_pass() {
+        let mut void = run(Arm::Shrink, 0);
+        void.void = Some("idle drift".into());
+        // Both attempts of one shrink run void: 4 valid shrinks and 5 valid controls.
+        let mut runs = session([300, 700, 1100, 400, 1000], [0, 0, 0, 0, 0]);
+        runs.remove(9);
+        runs.extend([void.clone(), void.clone()]);
+        assert_eq!(judge(&runs, FLOOR).1, Verdict::Incomplete);
+        // One pair is too few whatever it measured.
+        let one = vec![run(Arm::Control, 900), run(Arm::Shrink, 0)];
+        assert_eq!(judge(&one, FLOOR).1, Verdict::Incomplete);
+        // A real failure still fails.
+        let mut bad = vec![run(Arm::Control, 900), run(Arm::Shrink, 900)];
+        bad.push(void);
+        assert_eq!(judge(&bad, FLOOR).1, Verdict::Fail);
+    }
+
+    #[test]
+    fn a_floor_below_the_first_tensor_is_rejected() {
+        let hot: Vec<(TensorId, u64)> = (0..4).map(|i| (TensorId(i), 100 * MIB)).collect();
+        let file = Bytes(400 * MIB);
+        let budget = Bytes(300 * MIB);
+        assert!(validate(&hot, Bytes(100 * MIB), budget, file).is_ok());
+        let err = validate(&hot, Bytes(99 * MIB), budget, file).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(validate(&hot, Bytes(300 * MIB), budget, file).is_err());
     }
 
     #[test]
