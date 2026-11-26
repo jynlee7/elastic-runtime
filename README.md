@@ -24,11 +24,11 @@ The binary is a thin CLI over the `elastic` library. Memory readings live in `sr
 
 To add a subcommand, create `src/cli/<name>.rs` with a `pub struct Args` (clap) and `pub fn run(Args)`, then add one line to the `subcommands!` list in `src/cli/mod.rs`.
 
-`is_game` comes from the app's `LSApplicationCategoryType` (`public.app-category.games` or any `*-games`). Many Steam and Windows-port games declare none and read `false`; `launches::classify` is where a user list of bundle ids or paths would go.
+`is_game` comes from the app's `LSApplicationCategoryType` (`public.app-category.games` or any `*-games`). Many Steam and Windows-port games declare none and read `false`; library callers can add their bundle ids to `launches::GameRules::extra` to mark them as games.
 
 Two end-to-end tests are gated:
 
 - `tests/pressure_sim.rs` needs root to simulate pressure: `sudo -E env "PATH=$PATH" ELASTIC_PRESSURE_SIM=1 cargo test --test pressure_sim`.
-- `tests/launches.rs` launches and kills Chess and needs a GUI session: `ELASTIC_E2E_LAUNCHES=1 cargo test --test launches`.
+- `tests/launches.rs` launches and quits Chess and needs a GUI session: `cargo test --test launches -- --ignored`.
 
 CI runs fmt, clippy and the tests, then the pressure test under sudo, on an arm64 macOS runner. Its memory differs from the target machine, so the tests check behavior, not absolute numbers.
