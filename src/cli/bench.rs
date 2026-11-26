@@ -7,6 +7,7 @@ use std::{
 
 use elastic::{
     bench::{
+        prefetch,
         release::{self, Config, Mechanism},
         serve, synth,
         warm::{self, Evict, HogSpec, Warm},
@@ -30,6 +31,8 @@ enum Bench {
     /// The Stage 2 predicate: serve every tensor of a model file through a budget, several
     /// times, and check the bytes and the file's pages in RAM.
     Serve(ServeArgs),
+    /// The Stage 4 prefetch evaluation. For now it only writes a model's tensor table.
+    Prefetch(PrefetchArgs),
     /// Write a synthetic 8B-shaped GGUF of a chosen size to disk without holding it in memory.
     Synth(SynthArgs),
     /// Helper for `bench warm --hog`: holds and keeps writing anonymous memory until stdin
@@ -106,6 +109,13 @@ struct ServeArgs {
 }
 
 #[derive(clap::Args)]
+struct PrefetchArgs {
+    /// Print this GGUF file's tensor table (name, offset, length) as TSV.
+    #[arg(long, value_name = "GGUF")]
+    dump_index: PathBuf,
+}
+
+#[derive(clap::Args)]
 struct SynthArgs {
     /// Where to write the file. It must not exist.
     #[arg(long, value_name = "PATH")]
@@ -120,6 +130,10 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         Bench::Release(args) => run_release(args),
         Bench::Warm(args) => run_warm(args),
         Bench::Serve(args) => run_serve(args),
+        Bench::Prefetch(args) => {
+            write!(io::stdout(), "{}", prefetch::dump_index(&args.dump_index)?)?;
+            Ok(())
+        }
         Bench::Synth(args) => run_synth(args),
         Bench::Hog { mib } => Ok(warm::hog(Bytes(mib << 20))?),
     }
