@@ -83,8 +83,17 @@ impl Mapping {
     }
 
     pub fn advise(&self, advice: i32) -> io::Result<()> {
-        // SAFETY: the range is exactly this mapping.
-        if unsafe { libc::madvise(self.addr.as_ptr().cast(), self.len, advice) } == 0 {
+        self.advise_range(0..self.len, advice)
+    }
+
+    /// `madvise` over `range`. The start must be page aligned.
+    pub fn advise_range(&self, range: Range<usize>, advice: i32) -> io::Result<()> {
+        if range.is_empty() {
+            return Ok(());
+        }
+        let addr = self.range_addr(&range);
+        // SAFETY: the range was checked to lie inside this mapping.
+        if unsafe { libc::madvise(addr, range.len(), advice) } == 0 {
             Ok(())
         } else {
             Err(io::Error::last_os_error())

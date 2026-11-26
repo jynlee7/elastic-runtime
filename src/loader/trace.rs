@@ -1,5 +1,6 @@
 //! Access trace: what the ledger did, in lock order. Stage 4 learns over these records.
 
+use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -66,12 +67,23 @@ impl TraceEvent {
 }
 
 /// Where the ledger's events go: kept in memory, or appended to a file as fixed 16-byte records.
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub struct TraceSink {
     events: Vec<TraceEvent>,
-    file: Option<BufWriter<File>>,
-    /// The first write error, reported by [`TraceSink::flush`].
+    writer: Option<BufWriter<Box<dyn Write + Send>>>,
+    /// The first write error. It is never cleared: the sink stops recording and every
+    /// [`TraceSink::flush`] reports it.
     error: Option<io::Error>,
+}
+
+impl fmt::Debug for TraceSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TraceSink")
+            .field("events", &self.events.len())
+            .field("writes_out", &self.writer.is_some())
+            .field("error", &self.error)
+            .finish()
+    }
 }
 
 impl TraceSink {
@@ -84,16 +96,21 @@ impl TraceSink {
     /// memory, so [`TraceSink::events`] stays empty. Call [`TraceSink::flush`] to learn whether
     /// every write succeeded.
     pub fn to_file(path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            file: Some(BufWriter::new(File::create(path)?)),
+        Ok(Self::with_writer(File::create(path)?))
+    }
+
+    /// A sink that writes each event to `writer`, as [`TraceSink::to_file`] does to a file.
+    fn with_writer(writer: impl Write + Send + 'static) -> Self {
+        Self {
+            writer: Some(BufWriter::new(Box::new(writer))),
             ..Self::default()
-        })
+        }
     }
 
     pub fn record(&mut self, event: TraceEvent) {
-        match &mut self.file {
-            Some(file) if self.error.is_none() => {
-                if let Err(e) = file.write_all(&event.encode()) {
+        match &mut self.writer {
+            Some(writer) if self.error.is_none() => {
+                if let Err(e) = writer.write_all(&event.encode()) {
                     self.error = Some(e);
                 }
             }
@@ -102,12 +119,18 @@ impl TraceSink {
         }
     }
 
-    /// Writes buffered records out. Returns the first error a write hit since the sink was made.
+    /// Writes buffered records out. Once a write has failed, this returns that error on every
+    /// call and the sink records nothing more, so a trace never resumes after a gap.
     pub fn flush(&mut self) -> io::Result<()> {
-        if let Some(e) = self.error.take() {
-            return Err(e);
+        if self.error.is_none()
+            && let Some(writer) = &mut self.writer
+        {
+            self.error = writer.flush().err();
         }
-        self.file.as_mut().map_or(Ok(()), Write::flush)
+        match &self.error {
+            Some(e) => Err(io::Error::new(e.kind(), e.to_string())),
+            None => Ok(()),
+        }
     }
 
     pub fn events(&self) -> &[TraceEvent] {
@@ -129,7 +152,11 @@ impl TraceSink {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::thread;
+
     use super::*;
+    use crate::gguf::testutil::TempFile;
 
     #[test]
     fn records_round_trip_through_fixed_16_byte_encoding() {
@@ -157,7 +184,7 @@ mod tests {
 
     #[test]
     fn a_file_sink_writes_the_same_records_it_would_keep() {
-        let path = std::env::temp_dir().join(format!("elastic-trace-{}.bin", std::process::id()));
+        let file = TempFile::with_bytes(&[]).unwrap();
         let events = [
             TraceEvent {
                 at_ns: 7,
@@ -170,7 +197,7 @@ mod tests {
                 kind: TraceKind::Evict,
             },
         ];
-        let mut sink = TraceSink::to_file(&path).unwrap();
+        let mut sink = TraceSink::to_file(file.path()).unwrap();
         for e in events {
             sink.record(e);
         }
@@ -179,9 +206,118 @@ mod tests {
             sink.events().is_empty(),
             "a file sink keeps nothing in memory"
         );
-        let written = std::fs::read(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        let written = std::fs::read(file.path()).unwrap();
         assert_eq!(TraceSink::decode(&written).unwrap(), events);
+    }
+
+    #[test]
+    fn file_sinks_open_at_once_write_to_separate_files() {
+        // Tests run in parallel in one process, so a path may not depend on the process alone.
+        let barrier = Barrier::new(4);
+        thread::scope(|scope| {
+            for t in 0..4 {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let file = TempFile::with_bytes(&[]).unwrap();
+                    let mut sink = TraceSink::to_file(file.path()).unwrap();
+                    barrier.wait();
+                    let events: Vec<_> = (0..50)
+                        .map(|at_ns| TraceEvent {
+                            at_ns,
+                            tensor: TensorId(t),
+                            kind: TraceKind::Hit,
+                        })
+                        .collect();
+                    for e in &events {
+                        sink.record(*e);
+                    }
+                    sink.flush().unwrap();
+                    barrier.wait();
+                    let written = TraceSink::decode(&std::fs::read(file.path()).unwrap()).unwrap();
+                    assert!(
+                        written == events,
+                        "sink {t} read back records it did not write"
+                    );
+                });
+            }
+        });
+    }
+
+    /// A disk that is full for one write: it rejects the first and keeps everything after.
+    struct FullOnce {
+        failed: bool,
+        kept: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Write for FullOnce {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if !self.failed {
+                self.failed = true;
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.kept.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_write_stops_the_recording_and_every_flush_reports_it() {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let writer = FullOnce {
+            failed: false,
+            kept: Arc::clone(&kept),
+        };
+        let mut sink = TraceSink::with_writer(writer);
+        let event = |at_ns| TraceEvent {
+            at_ns,
+            tensor: TensorId(0),
+            kind: TraceKind::Hit,
+        };
+        // Far more than the buffer holds, so a write reaches the failing writer and loses records.
+        for at_ns in 0..4096 {
+            sink.record(event(at_ns));
+        }
+        let first = sink.flush();
+        assert_eq!(first.unwrap_err().kind(), io::ErrorKind::StorageFull);
+
+        // The trace has a gap now. It must not grow past it, and no flush may call it complete.
+        sink.record(event(u64::MAX));
+        let second = sink.flush();
+        assert!(
+            second.is_err(),
+            "the flush after the failed one returned {second:?}, but records were lost"
+        );
+        assert_eq!(second.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        let written = TraceSink::decode(&kept.lock().unwrap()).unwrap();
+        assert!(
+            written.iter().all(|e| e.at_ns != u64::MAX),
+            "recording resumed after the failure"
+        );
+    }
+
+    #[test]
+    fn a_failed_flush_stays_failed() {
+        let writer = FullOnce {
+            failed: false,
+            kept: Arc::default(),
+        };
+        let mut sink = TraceSink::with_writer(writer);
+        sink.record(TraceEvent {
+            at_ns: 1,
+            tensor: TensorId(0),
+            kind: TraceKind::Hit,
+        });
+        let first = sink.flush();
+        assert_eq!(first.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        let second = sink.flush();
+        assert!(
+            second.is_err(),
+            "the flush after the failed one returned {second:?}"
+        );
     }
 
     #[test]
