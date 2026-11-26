@@ -330,7 +330,7 @@ impl Hasher {
     }
 }
 
-fn hash(bytes: &[u8]) -> u64 {
+pub(crate) fn hash(bytes: &[u8]) -> u64 {
     let mut h = Hasher::new();
     h.update(bytes);
     h.finish()
@@ -391,7 +391,7 @@ fn hash_speed() -> f64 {
         .fold(0.0, f64::max)
 }
 
-fn load_err(e: LoadError) -> io::Error {
+pub(crate) fn load_err(e: LoadError) -> io::Error {
     match e {
         LoadError::Io(e) => e,
         other => io::Error::other(other.to_string()),

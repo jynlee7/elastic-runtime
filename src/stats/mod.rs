@@ -101,7 +101,13 @@ impl SystemMemory {
 /// Physical footprint of `pid` (`ri_phys_footprint`): the figure Activity Monitor's
 /// "Memory" column and `footprint(1)` report.
 pub fn process_footprint(pid: i32) -> Result<Bytes> {
-    sys::phys_footprint(pid).map(Bytes)
+    sys::rusage(pid).map(|r| Bytes(r.ri_phys_footprint))
+}
+
+/// Bytes `pid` has read from storage since it started (`ri_diskio_bytesread`). Reads served from
+/// the buffer cache do not count.
+pub fn process_disk_read(pid: i32) -> Result<Bytes> {
+    sys::rusage(pid).map(|r| Bytes(r.ri_diskio_bytesread))
 }
 
 pub fn self_footprint() -> Result<Bytes> {

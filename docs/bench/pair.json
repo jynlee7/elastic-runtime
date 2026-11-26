@@ -1,0 +1,127 @@
+{
+  "model": "/private/tmp/claude-501/-Users-leej741-projects-tes/769c7be1-1475-4b40-a212-31e13e30345b/scratchpad/u2/model6g.gguf",
+  "file_len": 6386517120,
+  "tensors": 291,
+  "budget": 5368709120,
+  "floor": 295518208,
+  "alloc": 4294967296,
+  "runs": [
+    {
+      "arm": "control",
+      "attempt": 1,
+      "warm_ms": 60183.321417,
+      "resident_at_warm": 2425405440,
+      "void": "mincore read 2313 of 5120 MiB after 60 s",
+      "measured": null,
+      "hold": {
+        "passes": 13,
+        "hits": 2791,
+        "misses": 252,
+        "stolen": 2791,
+        "hash_mismatches": 0,
+        "get_errors": 0,
+        "first_error": null
+      },
+      "samples": []
+    },
+    {
+      "arm": "control",
+      "attempt": 2,
+      "warm_ms": 60358.310207999995,
+      "resident_at_warm": 2385035264,
+      "void": "mincore read 2274 of 5120 MiB after 60 s",
+      "measured": null,
+      "hold": {
+        "passes": 13,
+        "hits": 2879,
+        "misses": 252,
+        "stolen": 2879,
+        "hash_mismatches": 0,
+        "get_errors": 0,
+        "first_error": null
+      },
+      "samples": []
+    },
+    {
+      "arm": "shrink",
+      "attempt": 1,
+      "warm_ms": 60331.744542,
+      "resident_at_warm": 2525396992,
+      "void": "mincore read 2408 of 5120 MiB after 60 s",
+      "measured": null,
+      "hold": {
+        "passes": 13,
+        "hits": 3003,
+        "misses": 252,
+        "stolen": 3003,
+        "hash_mismatches": 0,
+        "get_errors": 0,
+        "first_error": null
+      },
+      "samples": []
+    },
+    {
+      "arm": "shrink",
+      "attempt": 2,
+      "warm_ms": 60026.293207999996,
+      "resident_at_warm": 2658123776,
+      "void": "mincore read 2534 of 5120 MiB after 60 s",
+      "measured": null,
+      "hold": {
+        "passes": 13,
+        "hits": 2881,
+        "misses": 252,
+        "stolen": 2881,
+        "hash_mismatches": 0,
+        "get_errors": 0,
+        "first_error": null
+      },
+      "samples": []
+    }
+  ],
+  "criteria": [
+    {
+      "name": "median swap growth, shrink runs",
+      "value": "no runs",
+      "limit": "≤ 64 MiB",
+      "pass": false
+    },
+    {
+      "name": "largest swap growth, shrink runs",
+      "value": "no runs",
+      "limit": "≤ 256 MiB",
+      "pass": false
+    },
+    {
+      "name": "median swap growth, control runs",
+      "value": "no runs",
+      "limit": "≥ 256 MiB, or the session is void",
+      "pass": false
+    },
+    {
+      "name": "void runs",
+      "value": "4",
+      "limit": "≤ 2",
+      "pass": false
+    },
+    {
+      "name": "runs with a hash mismatch or a get error",
+      "value": "0",
+      "limit": "0",
+      "pass": true
+    },
+    {
+      "name": "shrinks past the deadline",
+      "value": "0",
+      "limit": "0",
+      "pass": true
+    },
+    {
+      "name": "shrinks with mincore over floor + still pinned + 2 MiB",
+      "value": "0",
+      "limit": "0",
+      "pass": true
+    }
+  ],
+  "verdict": "fail"
+}
