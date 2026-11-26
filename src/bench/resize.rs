@@ -214,8 +214,8 @@ pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> 
             let path = config
                 .dir
                 .join(format!("elastic-resize-{}.gguf", process::id()));
-            let guard = Synthetic(path.clone());
             synth::run(&path, config.synth_size)?;
+            let guard = Synthetic(path.clone());
             (path, Some(guard))
         }
     };
@@ -569,15 +569,30 @@ impl Chess {
         })
     }
 
-    /// Quits Chess with an Apple Event. Returns when it exited, or `None` if it was still running
-    /// after 5 s and had to be killed.
+    /// Quits Chess with an Apple Event. Returns when it exited, or `None` if the request failed or
+    /// Chess was still running 5 s after the request started, in which case `osascript` and Chess
+    /// are killed. One deadline covers both, so a hung Apple Event cannot stall for its own
+    /// 120 s timeout.
     fn quit(mut self) -> io::Result<Option<SystemTime>> {
-        let sent = Command::new("osascript")
+        let deadline = Instant::now() + QUIT_LIMIT;
+        let mut request = Command::new("osascript")
             .args(["-e", "tell application \"Chess\" to quit"])
             .stdout(Stdio::null())
-            .status()?;
-        let exited = if sent.success() {
-            self.exit.wait(QUIT_LIMIT)?
+            .spawn()?;
+        let sent = loop {
+            if let Some(status) = request.try_wait()? {
+                break status.success();
+            }
+            if Instant::now() >= deadline {
+                let _ = request.kill();
+                let _ = request.wait();
+                break false;
+            }
+            thread::sleep(POLL);
+        };
+        let exited = if sent {
+            self.exit
+                .wait(deadline.saturating_duration_since(Instant::now()))?
         } else {
             None
         };
@@ -802,7 +817,9 @@ pub fn judge(runs: &[Run], grace: Duration) -> (Vec<Criterion>, Verdict) {
     });
     // Every run that launched Chess, void or not, must leave a complete events file.
     let launched = || runs.iter().filter(|r| r.measured.is_some());
-    let broken = launched()
+    // Hold errors count in every run that wrote a hold line, void or not.
+    let broken = runs
+        .iter()
         .filter(|r| {
             r.hold.is_some_and(|h| {
                 h.hash_mismatches > 0 || h.get_errors > 0 || h.too_large_after_shrink > 0
@@ -1159,6 +1176,36 @@ mod tests {
         let mut runs = session([300, 700, 1100, 400, 1000], [0; 5]);
         runs[1].hold.as_mut().unwrap().too_large_after_shrink = 1;
         assert_eq!(verdict_of(&runs), Verdict::Fail);
+    }
+
+    #[test]
+    fn a_void_run_with_a_hash_mismatch_fails_the_session() {
+        let mut runs = session([300, 700, 1100, 400, 1000], [0; 5]);
+        let mut void = run(Arm::Control, 0);
+        (void.void, void.measured, void.missing) = (Some("timeout".into()), None, Vec::new());
+        void.hold.as_mut().unwrap().hash_mismatches = 1;
+        runs.push(void);
+        assert_eq!(verdict_of(&runs), Verdict::Fail);
+    }
+
+    #[test]
+    fn a_synthetic_path_that_already_exists_is_left_alone() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("elastic-resize-{}.gguf", process::id()));
+        fs::write(&path, b"mine").unwrap();
+        let config = Config {
+            model: None,
+            synth_size: Bytes(MIB),
+            budget: Bytes(MIB),
+            floor: None,
+            alloc: Bytes(MIB),
+            pairs: 1,
+            exe: PathBuf::new(),
+            dir,
+        };
+        assert!(super::run(&config, |_| {}).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"mine");
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]
