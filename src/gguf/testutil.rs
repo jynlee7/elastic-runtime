@@ -1,10 +1,16 @@
 //! A writer for synthetic GGUF v3 files, for this module's tests and later PRs' tests.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{fs, io};
 
-use super::GgmlType;
+use super::{GgmlType, TensorInfo};
+use crate::bench::sys::set_nocache;
+use crate::stats::Bytes;
+
+/// How much `write_streaming` writes per call, and so its whole memory cost.
+const CHUNK: usize = 8 << 20;
 
 struct Entry {
     name: String,
@@ -80,7 +86,8 @@ impl GgufBuilder {
         self
     }
 
-    pub fn build(&self) -> Vec<u8> {
+    /// The header, padded to the data start, and where every tensor sits after it.
+    fn layout(&self) -> Layout {
         let mut out = Vec::new();
         out.extend_from_slice(b"GGUF");
         out.extend_from_slice(&3u32.to_le_bytes());
@@ -135,24 +142,153 @@ impl GgufBuilder {
 
         let data_start = (out.len() as u64).next_multiple_of(alignment);
         out.resize(data_start as usize, 0);
-        let data_end = self
+        let data_len = self
             .entries
             .iter()
             .zip(&placed)
             .map(|(e, o)| o + e.len)
             .max()
             .unwrap_or(0);
-        out.resize((data_start + data_end) as usize, 0);
-        for (i, (e, o)) in self.entries.iter().zip(&placed).enumerate() {
-            let start = (data_start + o) as usize;
-            out[start..start + e.len as usize].fill((i as u8).wrapping_add(1));
+        Layout {
+            header: out,
+            placed,
+            data_len,
         }
-        out
+    }
+
+    pub fn build(&self) -> Vec<u8> {
+        let Layout {
+            mut header,
+            placed,
+            data_len,
+        } = self.layout();
+        let data_start = header.len();
+        header.resize(data_start + data_len as usize, 0);
+        for (i, (e, o)) in self.entries.iter().zip(&placed).enumerate() {
+            let start = data_start + *o as usize;
+            header[start..start + e.len as usize].fill(fill_byte(i));
+        }
+        header
+    }
+
+    /// The tensor table a parser must read back from this file.
+    pub fn expected_table(&self) -> Vec<TensorInfo> {
+        let layout = self.layout();
+        let data_start = layout.header.len() as u64;
+        self.entries
+            .iter()
+            .zip(&layout.placed)
+            .map(|(e, o)| TensorInfo {
+                name: e.name.clone(),
+                dtype: GgmlType::from_id(e.type_id).expect("a known type"),
+                dims: e.dims.clone(),
+                offset: data_start + o,
+                len: Bytes(e.len),
+            })
+            .collect()
+    }
+
+    /// Writes the file that `build` would return without holding its tensors in memory: one
+    /// `CHUNK` buffer, and `F_NOCACHE` so the pages written do not stay resident. Tensors must
+    /// be laid out in order without overlap, which `tensor` guarantees. Fails if `path` exists.
+    pub fn write_streaming(&self, path: &Path) -> io::Result<()> {
+        let Layout {
+            header,
+            placed,
+            data_len,
+        } = self.layout();
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        set_nocache(&file)?;
+        file.write_all(&header)?;
+        drop(header);
+
+        let mut buf = vec![0u8; CHUNK];
+        let mut written = 0u64;
+        for (i, (e, &offset)) in self.entries.iter().zip(&placed).enumerate() {
+            if offset < written {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("tensor {} overlaps the one before it", e.name),
+                ));
+            }
+            write_repeated(&mut file, &mut buf, 0, offset - written)?;
+            write_repeated(&mut file, &mut buf, fill_byte(i), e.len)?;
+            written = offset + e.len;
+        }
+        debug_assert_eq!(written, data_len);
+        file.flush()
     }
 
     pub fn write_to(&self, path: &Path) -> io::Result<()> {
         fs::write(path, self.build())
     }
+}
+
+struct Layout {
+    header: Vec<u8>,
+    placed: Vec<u64>,
+    data_len: u64,
+}
+
+/// The byte that fills the tensor at `index`, so tests can tell tensors apart.
+fn fill_byte(index: usize) -> u8 {
+    (index as u8).wrapping_add(1)
+}
+
+/// Writes `len` copies of `byte` through `buf`, refilling it only when its byte changes.
+fn write_repeated(file: &mut fs::File, buf: &mut [u8], byte: u8, mut len: u64) -> io::Result<()> {
+    if buf[0] != byte {
+        buf.fill(byte);
+    }
+    while len > 0 {
+        let n = len.min(buf.len() as u64) as usize;
+        file.write_all(&buf[..n])?;
+        len -= n as u64;
+    }
+    Ok(())
+}
+
+/// A llama-style model: `blocks` blocks of Q4_K attention and feed-forward weights, norms in
+/// F32, and a Q4_K embedding and output matrix.
+pub fn model_like(blocks: u32, hidden: u64, ffn: u64, vocab: u64) -> GgufBuilder {
+    let kv = hidden / 4;
+    let mut b = GgufBuilder::new().tensor("token_embd.weight", GgmlType::Q4K, &[hidden, vocab]);
+    for n in 0..blocks {
+        let t = |part: &str| format!("blk.{n}.{part}.weight");
+        b = b
+            .tensor(&t("attn_norm"), GgmlType::F32, &[hidden])
+            .tensor(&t("attn_q"), GgmlType::Q4K, &[hidden, hidden])
+            .tensor(&t("attn_k"), GgmlType::Q4K, &[hidden, kv])
+            .tensor(&t("attn_v"), GgmlType::Q4K, &[hidden, kv])
+            .tensor(&t("attn_output"), GgmlType::Q4K, &[hidden, hidden])
+            .tensor(&t("ffn_norm"), GgmlType::F32, &[hidden])
+            .tensor(&t("ffn_gate"), GgmlType::Q4K, &[hidden, ffn])
+            .tensor(&t("ffn_up"), GgmlType::Q4K, &[hidden, ffn])
+            .tensor(&t("ffn_down"), GgmlType::Q4K, &[ffn, hidden]);
+    }
+    b.tensor("output_norm.weight", GgmlType::F32, &[hidden])
+        .tensor("output.weight", GgmlType::Q4K, &[hidden, vocab])
+}
+
+/// An 8B-shaped model (32 blocks, hidden 4096, vocabulary 128256) whose feed-forward width is
+/// chosen so the file is within one width step of `size` bytes. A real 8B has width 14336 and is
+/// about 4.5 GiB, so larger sizes widen it.
+///
+/// # Panics
+/// If `size` leaves less than one width step for the feed-forward tensors.
+pub fn model_8b_like(size: u64) -> GgufBuilder {
+    const BLOCKS: u32 = 32;
+    const HIDDEN: u64 = 4096;
+    const VOCAB: u64 = 128_256;
+    const STEP: u64 = 256;
+    let fixed = model_like(BLOCKS, HIDDEN, 0, VOCAB).layout().data_len;
+    let per_step = model_like(BLOCKS, HIDDEN, STEP, VOCAB).layout().data_len - fixed;
+    let steps = size.saturating_sub(fixed) / per_step;
+    assert!(steps > 0, "{size} bytes is too small for an 8B-like model");
+    model_like(BLOCKS, HIDDEN, steps * STEP, VOCAB)
 }
 
 /// A representative model: a few types, two blocks, and tensors outside any block.
