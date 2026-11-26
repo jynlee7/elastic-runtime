@@ -129,11 +129,12 @@ impl ModelTable {
     /// Fails when a tensor is neither `token_embd`, a head tensor, nor a role of a contiguous
     /// run of complete blocks, so a new architecture cannot be silently swept in the wrong order.
     pub fn new(arch: Arch, tensors: Vec<TableRow>) -> Result<Self, TableError> {
-        let by_name: HashMap<&str, u32> = tensors
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t.name.as_str(), i as u32))
-            .collect();
+        let mut by_name = HashMap::new();
+        for (i, t) in tensors.iter().enumerate() {
+            if by_name.insert(t.name.as_str(), i as u32).is_some() {
+                return Err(TableError(format!("duplicate tensor {}", t.name)));
+            }
+        }
         let blocks = tensors.iter().filter_map(|t| block_of(&t.name)).max();
         let mut body = Vec::new();
         for b in 0..blocks.map_or(0, |m| m + 1) {
@@ -393,13 +394,21 @@ fn specs(models: &[ModelTable; 3]) -> (Vec<TensorSpec>, [u32; 3]) {
     (specs, bases)
 }
 
-fn working_set(specs: &[TensorSpec], accesses: &[TensorId]) -> u64 {
-    let mut seen = vec![false; specs.len()];
+/// Bytes of the pages the accesses touch, counted the way the ledger charges: a page shared by
+/// neighbouring tensors is one page.
+pub(super) fn working_set(specs: &[TensorSpec], accesses: &[TensorId]) -> u64 {
+    let mut ranges: Vec<_> = accesses
+        .iter()
+        .map(|t| specs[t.index()].pages.clone())
+        .collect();
+    ranges.sort_unstable_by_key(|r| r.start);
     let mut pages = 0;
-    for t in accesses {
-        if !std::mem::replace(&mut seen[t.index()], true) {
-            let p = &specs[t.index()].pages;
-            pages += p.end - p.start;
+    let mut covered = 0;
+    for r in ranges.into_iter().filter(|r| r.start < r.end) {
+        let start = r.start.max(covered);
+        if r.end > start {
+            pages += r.end - start;
+            covered = r.end;
         }
     }
     pages * PAGE_SIZE

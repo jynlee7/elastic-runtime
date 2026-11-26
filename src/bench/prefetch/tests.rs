@@ -6,8 +6,11 @@ use std::path::PathBuf;
 
 use super::workload::{
     Builder, EMBEDDING, EXPANSION, ModelTable, RERANKER, Sweeper, Trace, Workload, generate,
+    working_set,
 };
 use super::*;
+use crate::gguf::TensorId;
+use crate::loader::ledger::{PAGE_SIZE, TensorSpec};
 
 const WORKLOADS: [Workload; 4] = [
     Workload::Chat,
@@ -46,6 +49,27 @@ fn a_tensor_outside_the_execution_order_is_an_error() {
     let tsv = format!("{}mystery.weight\t0\t1\n", MODEL_TSVS[RERANKER]);
     assert!(ModelTable::from_tsv(&tsv).is_err());
     assert!(ModelTable::from_tsv(&MODEL_TSVS[RERANKER].replace("qwen3", "llama")).is_err());
+}
+
+#[test]
+fn a_duplicate_tensor_name_is_an_error() {
+    let first = MODEL_TSVS[RERANKER].lines().nth(1).unwrap();
+    let tsv = format!("{}{first}\n", MODEL_TSVS[RERANKER]);
+    assert!(ModelTable::from_tsv(&tsv).is_err());
+}
+
+#[test]
+fn a_page_shared_by_two_tensors_is_counted_once() {
+    let specs = [
+        TensorSpec::from_byte_range(0..PAGE_SIZE + 1, None),
+        TensorSpec::from_byte_range(PAGE_SIZE + 1..2 * PAGE_SIZE + 1, None),
+    ];
+    let ids = [TensorId(0), TensorId(1)];
+    assert_eq!(working_set(&specs, &ids), 3 * PAGE_SIZE);
+    assert_eq!(
+        working_set(&specs, &[ids[1], ids[0], ids[1]]),
+        3 * PAGE_SIZE
+    );
 }
 
 #[test]
