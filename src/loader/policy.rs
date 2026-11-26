@@ -3,7 +3,9 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use super::ledger::{Access, Intent, Residency, ResidencyView, TensorId, TensorSpec, TensorState};
+use crate::gguf::TensorId;
+
+use super::ledger::{Access, Intent, Residency, ResidencyView, TensorSpec, TensorState};
 use super::trace::{TraceKind, TraceSink};
 
 pub trait ResidencyPolicy: Send {

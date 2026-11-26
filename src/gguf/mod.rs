@@ -29,9 +29,10 @@ const MAX_ARRAY_DEPTH: u32 = 4;
 const MIN_KV_BYTES: u64 = 8 + 4;
 const MIN_TENSOR_INFO_BYTES: u64 = 8 + 4 + 4 + 8;
 
-/// Index of a tensor in file order.
+/// Index of a tensor in file order. The residency ledger, the policy and the trace use the same
+/// id; they also build ids from raw numbers (a decoded trace, a simulation), so the field is public.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct TensorId(u32);
+pub struct TensorId(pub u32);
 
 impl TensorId {
     pub fn index(self) -> usize {

@@ -14,8 +14,12 @@ use std::{
 
 use serde::Serialize;
 
+use super::sys;
 pub use super::sys::Faults;
-use super::sys::{self, Anon, FileMap, Mapping};
+use crate::loader::sys::{
+    Anon, FileMap, MADV_DONTNEED, MADV_FREE, MADV_FREE_REUSABLE, MADV_FREE_REUSE, Mapping,
+    VM_PURGABLE_EMPTY, VM_PURGABLE_NONVOLATILE, VM_PURGABLE_VOLATILE,
+};
 use crate::stats::{Bytes, PressureLevel, SystemMemory, self_footprint};
 
 /// When the system page counts are read again after the release call returns.
@@ -488,13 +492,11 @@ fn anon_trial(
         || match mechanism {
             Mechanism::Control => Ok(Some(region)),
             Mechanism::Munmap => region.unmap().map(|()| None),
-            Mechanism::Dontneed => region.advise(sys::MADV_DONTNEED).map(|()| Some(region)),
-            Mechanism::Free => region.advise(sys::MADV_FREE).map(|()| Some(region)),
-            Mechanism::FreeReusable => region
-                .advise(sys::MADV_FREE_REUSABLE)
-                .map(|()| Some(region)),
+            Mechanism::Dontneed => region.advise(MADV_DONTNEED).map(|()| Some(region)),
+            Mechanism::Free => region.advise(MADV_FREE).map(|()| Some(region)),
+            Mechanism::FreeReusable => region.advise(MADV_FREE_REUSABLE).map(|()| Some(region)),
             Mechanism::Purgeable => region
-                .set_purgeable_state(sys::VM_PURGABLE_VOLATILE)
+                .set_purgeable_state(VM_PURGABLE_VOLATILE)
                 .map(|_| Some(region)),
             Mechanism::FileMunmap | Mechanism::FileDontneed => unreachable!("file mechanism"),
         },
@@ -508,19 +510,19 @@ fn anon_trial(
             (Some(ns), region?)
         }
         (Mechanism::FreeReusable, Some(region)) => {
-            let (ns, r) = timed(|| region.advise(sys::MADV_FREE_REUSE));
+            let (ns, r) = timed(|| region.advise(MADV_FREE_REUSE));
             r?;
             (Some(ns), region)
         }
         (Mechanism::Purgeable, Some(region)) => {
-            let (ns, old) = timed(|| region.set_purgeable_state(sys::VM_PURGABLE_NONVOLATILE));
-            purged = Some(old? == sys::VM_PURGABLE_EMPTY);
+            let (ns, old) = timed(|| region.set_purgeable_state(VM_PURGABLE_NONVOLATILE));
+            purged = Some(old? == VM_PURGABLE_EMPTY);
             (Some(ns), region)
         }
         (_, Some(region)) => (None, region),
         (_, None) => unreachable!("only munmap drops the region"),
     };
-    let resident_before_refault = region.resident_pages(page_size.0 as usize)? as u64;
+    let resident_before_refault = region.resident_pages()? as u64;
     let (refault_ns, refault_faults, survived_pages) =
         pass(|| check_and_dirty_pages(&mut region, page_size, seed));
     let (retouch_ns, _) = timed(|| check_and_dirty_pages(&mut region, page_size, seed));
@@ -653,7 +655,7 @@ fn file_trial_on(
     }
     let file = File::open(path)?;
     let map = FileMap::map(&file, len)?;
-    let resident_before_first_touch = map.resident_pages(ps)? as u64;
+    let resident_before_first_touch = map.resident_pages()? as u64;
     let baseline = Snapshot::take()?;
     let (first_touch_ns, first_touch_faults, correct) = pass(|| check_pages(&map, page_size, seed));
     if correct != pages {
@@ -666,7 +668,7 @@ fn file_trial_on(
     let (kept, release_ns, released, settled) = release(
         || match mechanism {
             Mechanism::FileMunmap => map.unmap().map(|()| None),
-            Mechanism::FileDontneed => map.advise(sys::MADV_DONTNEED).map(|()| Some(map)),
+            Mechanism::FileDontneed => map.advise(MADV_DONTNEED).map(|()| Some(map)),
             _ => unreachable!("anonymous mechanism"),
         },
         Snapshot::take,
@@ -679,7 +681,7 @@ fn file_trial_on(
             (Some(ns), map?)
         }
     };
-    let resident_before_refault = map.resident_pages(ps)? as u64;
+    let resident_before_refault = map.resident_pages()? as u64;
     let (refault_ns, refault_faults, survived_pages) = pass(|| check_pages(&map, page_size, seed));
     let (retouch_ns, _) = timed(|| check_pages(&map, page_size, seed));
     let refaulted = Snapshot::take()?;

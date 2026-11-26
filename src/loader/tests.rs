@@ -1,0 +1,703 @@
+//! The loader on a synthetic 64 MiB GGUF with random tensor bytes. These tests never assert that
+//! pages stay in RAM, since other processes may take them. The one invariant is that the file's
+//! bytes in RAM stay under the budget plus a little slack.
+
+use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier, RwLock, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::policy::Lru;
+use super::trace::{TraceKind, TraceSink};
+use super::*;
+use crate::gguf::testutil::{GgufBuilder, TempFile};
+use crate::gguf::{GgmlType, parse_reader};
+
+const MIB: u64 = 1 << 20;
+const BUDGET: u64 = 16 * MIB;
+/// How far RAM may pass the budget: page rounding at the end of the file, and pages a guard's
+/// reads fault in beside a tensor.
+const SLACK: u64 = 2 * MIB;
+
+fn xorshift(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+struct Fixture {
+    file: TempFile,
+    index: ModelIndex,
+    /// The whole file, to compare tensors against.
+    bytes: Vec<u8>,
+}
+
+impl Fixture {
+    /// One 8 MiB embedding, 14 blocks of two 2 MiB matrices and two 4 KiB norms that share pages
+    /// with their neighbours, and an output norm: just over 64 MiB.
+    fn new() -> Arc<Self> {
+        let mut builder =
+            GgufBuilder::new().tensor("token_embd.weight", GgmlType::F32, &[1024, 2048]);
+        for b in 0..14 {
+            builder = builder
+                .tensor(&format!("blk.{b}.attn_norm.weight"), GgmlType::F32, &[1024])
+                .tensor(
+                    &format!("blk.{b}.attn_q.weight"),
+                    GgmlType::F32,
+                    &[1024, 512],
+                )
+                .tensor(&format!("blk.{b}.ffn_norm.weight"), GgmlType::F32, &[1024])
+                .tensor(
+                    &format!("blk.{b}.ffn_up.weight"),
+                    GgmlType::F32,
+                    &[1024, 512],
+                );
+        }
+        let mut bytes = builder
+            .tensor("output_norm.weight", GgmlType::F32, &[1024])
+            .build();
+        let index = parse_reader(Cursor::new(&bytes), bytes.len() as u64).unwrap();
+        let mut rng = 0x9e37_79b9_7f4a_7c15;
+        for word in bytes[index.data_start() as usize..].chunks_mut(8) {
+            let r = xorshift(&mut rng).to_le_bytes();
+            word.copy_from_slice(&r[..word.len()]);
+        }
+        let file = TempFile::with_bytes(&bytes).unwrap();
+        // Dirty pages are not clean, so `open`'s invalidation could not drop them.
+        File::open(file.path()).unwrap().sync_all().unwrap();
+        Arc::new(Self { file, index, bytes })
+    }
+
+    fn open(&self, budget: u64) -> Loader {
+        Loader::open(
+            self.file.path(),
+            Budget(Bytes(budget)),
+            Box::new(Lru::new()),
+        )
+        .unwrap()
+    }
+
+    fn expected(&self, id: TensorId) -> &[u8] {
+        let t = self.index.get(id);
+        &self.bytes[t.offset as usize..(t.offset + t.len.0) as usize]
+    }
+
+    fn ids(&self) -> Vec<TensorId> {
+        self.index.iter().map(|(id, _)| id).collect()
+    }
+
+    /// The tensors of at most 2 MiB, several of which fit at once in the budget.
+    fn small(&self) -> Vec<TensorId> {
+        self.index
+            .iter()
+            .filter(|(_, t)| t.len.0 <= 2 * MIB)
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    fn matrices(&self) -> Vec<TensorId> {
+        self.index
+            .iter()
+            .filter(|(_, t)| t.len.0 == 2 * MIB)
+            .map(|(id, _)| id)
+            .collect()
+    }
+}
+
+fn resident(loader: &Loader) -> u64 {
+    loader.resident_bytes().unwrap().0
+}
+
+/// Runs `work` and fails if it takes longer than `limit`, which is what a deadlock looks like.
+fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(limit)
+        .unwrap_or_else(|_| panic!("no result in {limit:?}: deadlock"))
+}
+
+/// Threads take the gate shared around each unit of work. The sampler takes it exclusively, so it
+/// measures between units. A `mincore` scan of the whole mapping takes milliseconds, during which
+/// a stream of gets turns over MiBs of pages, so a scan that does not pause the workers counts
+/// pages both before they are evicted and after others are warmed, and overcounts by construction.
+type Gate = Arc<RwLock<()>>;
+
+/// Measures `resident_bytes` between units of work until stopped, and returns the largest value.
+fn sample_resident(
+    loader: &Arc<Loader>,
+    gate: &Gate,
+    stop: &Arc<AtomicBool>,
+) -> thread::JoinHandle<u64> {
+    let (loader, gate, stop) = (Arc::clone(loader), Arc::clone(gate), Arc::clone(stop));
+    thread::spawn(move || {
+        let mut max = 0;
+        while !stop.load(Ordering::Relaxed) {
+            {
+                let _paused = gate.write().unwrap();
+                max = max.max(resident(&loader));
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        max
+    })
+}
+
+#[test]
+fn the_fixture_is_64_mib_with_tensors_sharing_pages() {
+    let fx = Fixture::new();
+    let len = fx.index.file_len().0;
+    assert!((64 * MIB..65 * MIB).contains(&len), "{len}");
+    let norms = fx.index.iter().filter(|(_, t)| t.len.0 == 4096).count();
+    assert_eq!(
+        norms, 29,
+        "a 4 KiB norm shares its 16 KiB page with a neighbour"
+    );
+}
+
+#[test]
+fn open_starts_cold_even_after_an_earlier_loader_warmed_the_file() {
+    let fx = Fixture::new();
+    {
+        let first = fx.open(BUDGET);
+        for id in fx.ids().into_iter().take(10) {
+            drop(first.get(id).unwrap());
+        }
+        assert!(resident(&first) > 0);
+    }
+    assert!(resident(&fx.open(BUDGET)) <= MIB);
+}
+
+#[test]
+fn every_get_returns_the_files_bytes_and_leaves_ram_under_budget() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let ids = fx.ids();
+    let mut order: Vec<TensorId> = ids.iter().chain(ids.iter().rev()).copied().collect();
+    let mut rng = 7;
+    order.extend((0..60).map(|_| ids[xorshift(&mut rng) as usize % ids.len()]));
+    let mut max = 0;
+    for id in order {
+        let guard = loader.get(id).unwrap();
+        assert_eq!(&guard[..], fx.expected(id), "tensor {}", id.0);
+        let ram = resident(&loader);
+        max = max.max(ram);
+        assert!(ram <= BUDGET + SLACK, "{ram} in RAM after get {}", id.0);
+        let usage = loader.usage();
+        assert!(usage.charged <= BUDGET && usage.pinned <= usage.charged);
+    }
+    eprintln!(
+        "max resident {} KiB of a {} KiB budget",
+        max >> 10,
+        BUDGET >> 10
+    );
+    assert!(
+        max > BUDGET / 2,
+        "the sweep must fill the budget to mean anything"
+    );
+    assert_eq!(loader.usage().pinned, 0);
+}
+
+#[test]
+fn a_shrink_to_4_mib_leaves_at_most_4_mib_in_ram_once_guards_drop() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    // Fill the budget, keeping two matrices pinned.
+    let mut held = Vec::new();
+    for id in fx.matrices().into_iter().take(7) {
+        let guard = loader.get(id).unwrap();
+        if held.len() < 2 {
+            held.push(guard);
+        }
+    }
+    assert!(resident(&loader) > 8 * MIB);
+
+    let in_5s = Instant::now() + Duration::from_secs(5);
+    let resize = loader.set_budget(Budget(Bytes(4 * MIB)), in_5s).unwrap();
+    assert!(resize.met_deadline);
+    assert_eq!(resize.charged_after.0, 4 * MIB + resize.still_pinned.0);
+    assert!(resident(&loader) <= 4 * MIB + resize.still_pinned.0 + SLACK);
+    for g in &held {
+        assert_eq!(&g[..], fx.expected(g.id()), "pinned bytes survive a shrink");
+    }
+
+    held.clear();
+    let usage = loader.usage();
+    assert!(usage.charged <= 4 * MIB, "{usage:?}");
+    let ram = resident(&loader);
+    assert!(
+        ram <= 4 * MIB + SLACK,
+        "{ram} in RAM after the guards dropped"
+    );
+
+    // Growing again serves tensors over the larger budget.
+    loader.set_budget(Budget(Bytes(BUDGET)), in_5s).unwrap();
+    for id in fx.small() {
+        assert_eq!(&loader.get(id).unwrap()[..], fx.expected(id));
+    }
+    assert!(resident(&loader) <= BUDGET + SLACK);
+}
+
+#[test]
+fn a_shrink_that_misses_its_deadline_says_so() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    for id in fx.small().into_iter().take(10) {
+        drop(loader.get(id).unwrap());
+    }
+    let resize = loader
+        .set_budget(Budget(Bytes(MIB)), Instant::now())
+        .unwrap();
+    assert!(!resize.met_deadline);
+    assert!(resize.took > Duration::ZERO);
+    assert!(loader.usage().charged <= MIB);
+}
+
+#[test]
+fn a_tensor_over_the_budget_is_too_large() {
+    let fx = Fixture::new();
+    let loader = fx.open(4 * MIB);
+    let embd = fx.index.by_name("token_embd.weight").unwrap();
+    match loader.get(embd) {
+        Err(LoadError::TooLarge {
+            tensor,
+            len,
+            budget,
+        }) => {
+            assert_eq!(tensor, embd);
+            assert!(len.0 >= 8 * MIB);
+            assert_eq!(budget.0, 4 * MIB);
+        }
+        other => panic!("{:?}", other.map(|g| g.len())),
+    }
+    assert_eq!(loader.usage().charged, 0, "a refusal charges nothing");
+}
+
+#[test]
+fn pinned_tensors_refuse_a_get_instead_of_overshooting() {
+    let fx = Fixture::new();
+    let loader = fx.open(6 * MIB + MIB / 2);
+    let matrices = fx.matrices();
+    let held: Vec<_> = matrices[..3]
+        .iter()
+        .map(|&id| loader.get(id).unwrap())
+        .collect();
+    let before = loader.usage();
+    match loader.get(matrices[3]) {
+        Err(LoadError::Pinned {
+            need,
+            pinned,
+            budget,
+        }) => assert!(need.0 >= 2 * MIB && pinned.0 >= 6 * MIB && budget.0 <= 7 * MIB),
+        other => panic!("{:?}", other.map(|g| g.len())),
+    }
+    assert_eq!(loader.usage(), before, "a refusal changes nothing");
+    assert!(resident(&loader) <= 6 * MIB + MIB / 2 + SLACK);
+    drop(held);
+    assert_eq!(
+        &loader.get(matrices[3]).unwrap()[..],
+        fx.expected(matrices[3])
+    );
+}
+
+#[test]
+fn a_prefetch_warms_without_pinning_and_the_get_after_it_hits() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    loader.record(TraceSink::new());
+    let id = fx.small()[2];
+    loader.prefetch(id).unwrap();
+    let usage = loader.usage();
+    assert!(usage.charged > 0 && usage.pinned == 0, "{usage:?}");
+    assert_eq!(&loader.get(id).unwrap()[..], fx.expected(id));
+    let sink = loader.take_trace().unwrap();
+    let kinds: Vec<_> = sink.events().iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [TraceKind::Prefetch, TraceKind::Hit]);
+}
+
+#[test]
+fn audit_finds_pages_the_kernel_took_and_the_next_get_reads_them_back() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let id = fx.index.by_name("blk.3.attn_q.weight").unwrap();
+    drop(loader.get(id).unwrap());
+    let clean = loader.audit().unwrap();
+    assert_eq!(clean.stolen.0, 0);
+    assert!(clean.incore.0 >= 2 * MIB && clean.charged.0 >= 2 * MIB);
+
+    // Another process, or memory pressure, takes the first MiB of the tensor.
+    let first = (fx.index.get(id).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    loader.map.invalidate(first..first + MIB as usize).unwrap();
+    let after = loader.audit().unwrap();
+    assert!(after.stolen.0 >= MIB - PAGE_SIZE, "{after:?}");
+    assert_eq!(
+        after.charged, clean.charged,
+        "the ledger keeps charging stolen pages"
+    );
+
+    let guard = loader.get(id).unwrap();
+    assert_eq!(&guard[..], fx.expected(id));
+    assert_eq!(
+        loader.audit().unwrap().stolen.0,
+        0,
+        "the get read them back with pread"
+    );
+}
+
+#[test]
+fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
+    // The audit found the first MiB of a resident tensor missing. Thread A's get took those pages
+    // from the ledger to read them back and has not yet. Were thread B's get of the same tensor
+    // admitted now, it would return a guard whose first MiB is not in RAM, and read it by page
+    // faults. B must instead wait for A's read.
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let id = fx.index.by_name("blk.3.attn_q.weight").unwrap();
+    drop(loader.get(id).unwrap());
+    let first = (fx.index.get(id).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    loader.map.invalidate(first..first + MIB as usize).unwrap();
+    assert!(loader.audit().unwrap().stolen.0 >= MIB - PAGE_SIZE);
+
+    let loader = &loader;
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| {
+        let Admitted::Hit {
+            rewarm: Some(rewarm),
+        } = loader.admit(id, Intent::Pin).unwrap()
+        else {
+            panic!("the tensor is resident and the get takes its stolen pages");
+        };
+        let guard = loader.guard(id);
+        scope.spawn(move || {
+            let _guard = loader.get(id).unwrap();
+            // Probe before reading any bytes: a read through the mapping would fault pages in.
+            tx.send(loader.audit().unwrap().stolen.0).unwrap();
+        });
+        if let Ok(stolen) = rx.recv_timeout(Duration::from_millis(200)) {
+            panic!(
+                "a second get returned with {stolen} bytes of the tensor out of RAM, before the \
+                 first get read them back"
+            );
+        }
+        rewarm.run().unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), 0);
+        drop(guard);
+    });
+}
+
+#[test]
+fn a_failed_rewarm_does_not_leave_later_gets_waiting_on_it() {
+    let fx = Fixture::new();
+    let loader = Arc::new(fx.open(BUDGET));
+    let late = fx.index.by_name("blk.13.ffn_up.weight").unwrap();
+    drop(loader.get(late).unwrap());
+    let first = (fx.index.get(late).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    loader.map.invalidate(first..first + MIB as usize).unwrap();
+    assert!(loader.audit().unwrap().stolen.0 >= MIB - PAGE_SIZE);
+    // Break the loader's contract on purpose, as `a_failed_read_uncharges_the_tensor_...` does:
+    // cut the file under it, so the `pread` of the stolen pages fails.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(fx.file.path())
+        .unwrap()
+        .set_len(fx.index.file_len().0 / 2)
+        .unwrap();
+    assert!(matches!(loader.get(late), Err(LoadError::Io(_))));
+    // The failed get must have ended its rewarm. Nothing is left to read, so this one is a plain
+    // hit.
+    within(Duration::from_secs(10), move || {
+        assert!(loader.get(late).is_ok());
+    });
+}
+
+#[test]
+fn the_trace_goes_to_a_file_as_fixed_records() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let file = TempFile::with_bytes(&[]).unwrap();
+    loader.record(TraceSink::to_file(file.path()).unwrap());
+    let ids = fx.ids();
+    for &id in &ids[..5] {
+        drop(loader.get(id).unwrap());
+    }
+    drop(loader.get(ids[0]).unwrap());
+    loader.take_trace().unwrap().flush().unwrap();
+    let events = TraceSink::decode(&std::fs::read(file.path()).unwrap()).unwrap();
+    let count = |k| events.iter().filter(|e| e.kind == k).count();
+    assert_eq!((count(TraceKind::Miss), count(TraceKind::Hit)), (5, 1));
+    assert!(events.windows(2).all(|w| w[0].at_ns <= w[1].at_ns));
+}
+
+#[test]
+fn open_reports_a_missing_file_and_a_bad_header() {
+    let fx = Fixture::new();
+    let open = |path: &Path| Loader::open(path, Budget(Bytes(BUDGET)), Box::new(Lru::new()));
+    let missing = fx.file.path().with_extension("missing");
+    assert!(matches!(open(&missing), Err(LoadError::Io(_))));
+    let junk = TempFile::with_bytes(&[7u8; 4096]).unwrap();
+    assert!(matches!(open(junk.path()), Err(LoadError::Format(_))));
+}
+
+/// Starts `workers` threads that each make `gets` random gets among `ids`, comparing every byte.
+/// A small budget or a shrink can leave pinned tensors no room, so a get may be refused with
+/// `Pinned`; it must never return wrong bytes.
+fn hammer(
+    fx: &Arc<Fixture>,
+    loader: &Arc<Loader>,
+    gate: &Gate,
+    ids: &[TensorId],
+    workers: u64,
+    gets: usize,
+) -> Vec<thread::JoinHandle<()>> {
+    (0..workers)
+        .map(|w| {
+            let (fx, loader, gate) = (Arc::clone(fx), Arc::clone(loader), Arc::clone(gate));
+            let ids = ids.to_vec();
+            thread::spawn(move || {
+                let mut rng = 0x1234_5678 + w * 7919;
+                for _ in 0..gets {
+                    let _turn = gate.read().unwrap();
+                    let id = ids[xorshift(&mut rng) as usize % ids.len()];
+                    match loader.get(id) {
+                        Ok(guard) => assert_eq!(&guard[..], fx.expected(id)),
+                        Err(LoadError::Pinned { .. }) => {}
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+            })
+        })
+        .collect()
+}
+
+/// What must hold once a concurrent run is over, whatever the interleaving.
+fn check_after(loader: &Loader, max: u64, largest_budget: u64) {
+    let usage = loader.usage();
+    assert!(max <= largest_budget + SLACK, "{max} in RAM between gets");
+    assert_eq!(usage.pinned, 0);
+    assert!(usage.charged <= usage.budget);
+    // A resident tensor whose pages are gone means an invalidation raced its read. The kernel may
+    // take a few pages under pressure, so allow for that.
+    let audit = loader.audit().unwrap();
+    assert!(audit.stolen.0 <= SLACK, "{audit:?}");
+}
+
+#[test]
+fn concurrent_gets_keep_every_byte_right_and_ram_under_budget() {
+    let fx = Fixture::new();
+    let loader = Arc::new(fx.open(BUDGET));
+    let (gate, stop) = (Gate::default(), Arc::new(AtomicBool::new(false)));
+    let sampler = sample_resident(&loader, &gate, &stop);
+    let workers = hammer(&fx, &loader, &gate, &fx.small(), 4, 150);
+    within(Duration::from_secs(120), move || {
+        for w in workers {
+            w.join().unwrap();
+        }
+    });
+    stop.store(true, Ordering::Relaxed);
+    let max = sampler.join().unwrap();
+    eprintln!("4 threads, max resident {} KiB", max >> 10);
+    check_after(&loader, max, BUDGET);
+}
+
+#[test]
+fn a_get_of_a_tensor_whose_eviction_is_in_flight_waits_for_it() {
+    // Thread A admits Y, which evicts X, and has not yet run X's `msync`. Thread B then gets X.
+    // Were B admitted now, it would read X back while A's `msync` was still to come, and A would
+    // drop the pages B just read: X would be resident with no pages in RAM, which `audit` reports
+    // as stolen. B must instead wait for A.
+    let fx = Fixture::new();
+    let loader = fx.open(6 * MIB + MIB / 2);
+    let by_name = |b: u32| fx.index.by_name(&format!("blk.{b}.attn_q.weight")).unwrap();
+    let (x, y) = (by_name(0), by_name(12));
+    for b in [0, 5, 9] {
+        drop(loader.get(by_name(b)).unwrap());
+    }
+    thread::scope(|scope| {
+        let Admitted::Warm(reading) = loader.admit(y, Intent::Pin).unwrap() else {
+            panic!("y is cold");
+        };
+        assert!(
+            reading.evict.is_some(),
+            "y evicts x, the least recently used"
+        );
+        let b = scope.spawn(|| loader.get(x).map(|g| g.len()));
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            !b.is_finished(),
+            "b was admitted while x's eviction was in flight"
+        );
+        drop(reading.finish().unwrap());
+        assert_eq!(b.join().unwrap().unwrap(), fx.expected(x).len());
+    });
+    // Probe before reading any bytes: a read through the mapping would fault lost pages back in.
+    assert_eq!(loader.audit().unwrap().stolen.0, 0);
+    assert!(resident(&loader) <= 6 * MIB + MIB / 2 + SLACK);
+    assert_eq!(&loader.get(x).unwrap()[..], fx.expected(x));
+}
+
+/// A loader with the 8 MiB embedding and three matrices in RAM, unpinned, in a 15 MiB budget. A
+/// `get` of the returned fourth matrix evicts the embedding, the least recently used: 8 MiB leave
+/// the charge and 2 MiB enter it.
+fn loader_where_a_matrix_get_evicts_the_embedding(fx: &Fixture) -> (Loader, TensorId) {
+    let loader = fx.open(15 * MIB);
+    let embd = fx.index.by_name("token_embd.weight").unwrap();
+    let matrices = fx.matrices();
+    for id in [embd, matrices[0], matrices[1], matrices[2]] {
+        drop(loader.get(id).unwrap());
+    }
+    (loader, matrices[3])
+}
+
+#[test]
+fn a_shrink_reports_only_once_an_eviction_in_flight_has_finished() {
+    // Thread A admits a matrix, which uncharges the embedding, and has not yet run the embedding's
+    // `msync`: its 8 MiB are in RAM and charged to no one. A shrink to what is charged now finds
+    // nothing of its own to evict. It must still wait for A, or the caller takes memory that the
+    // embedding holds.
+    let fx = Fixture::new();
+    let (loader, matrix) = loader_where_a_matrix_get_evicts_the_embedding(&fx);
+    let loader = &loader;
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| {
+        let Admitted::Warm(reading) = loader.admit(matrix, Intent::Pin).unwrap() else {
+            panic!("the matrix is cold");
+        };
+        assert!(reading.evict.is_some(), "the matrix evicts the embedding");
+        let budget = loader.usage().charged;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        scope.spawn(move || {
+            let resize = loader.set_budget(Budget(Bytes(budget)), deadline).unwrap();
+            tx.send((resize, resident(loader))).unwrap();
+        });
+        if let Ok((resize, ram)) = rx.recv_timeout(Duration::from_millis(200)) {
+            panic!(
+                "set_budget returned {resize:?} with {ram} bytes in RAM against a budget of \
+                 {budget}, while the embedding's eviction was in flight"
+            );
+        }
+        drop(reading.finish().unwrap());
+        let (resize, ram) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(resize.met_deadline, "{resize:?}");
+        assert_eq!(resize.still_pinned.0, 0);
+        assert!(
+            ram <= budget,
+            "{ram} bytes in RAM against a budget of {budget}"
+        );
+    });
+}
+
+#[test]
+fn a_shrink_still_waiting_on_an_eviction_in_flight_at_its_deadline_says_so() {
+    let fx = Fixture::new();
+    let (loader, matrix) = loader_where_a_matrix_get_evicts_the_embedding(&fx);
+    let Admitted::Warm(reading) = loader.admit(matrix, Intent::Pin).unwrap() else {
+        panic!("the matrix is cold");
+    };
+    assert!(reading.evict.is_some(), "the matrix evicts the embedding");
+    // This thread is the paused get, so nothing finishes the eviction before the deadline.
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let budget = loader.usage().charged;
+    let resize = loader.set_budget(Budget(Bytes(budget)), deadline).unwrap();
+    assert!(!resize.met_deadline, "{resize:?}");
+    assert!(resize.took >= Duration::from_millis(250), "{resize:?}");
+    drop(reading.finish().unwrap());
+}
+
+#[test]
+fn threads_that_get_the_same_cold_tensor_wait_and_it_is_read_once() {
+    let fx = Fixture::new();
+    let loader = Arc::new(fx.open(BUDGET));
+    loader.record(TraceSink::new());
+    let embd = fx.index.by_name("token_embd.weight").unwrap();
+    let barrier = Arc::new(Barrier::new(6));
+    let threads: Vec<_> = (0..6)
+        .map(|_| {
+            let (fx, loader, barrier) =
+                (Arc::clone(&fx), Arc::clone(&loader), Arc::clone(&barrier));
+            thread::spawn(move || {
+                barrier.wait();
+                let guard = loader.get(embd).unwrap();
+                assert_eq!(&guard[..], fx.expected(embd));
+                // Keep the pin until the others have theirs, so none finds it evicted.
+                thread::sleep(Duration::from_millis(50));
+            })
+        })
+        .collect();
+    within(Duration::from_secs(60), move || {
+        for t in threads {
+            t.join().unwrap();
+        }
+    });
+    let sink = loader.take_trace().unwrap();
+    let count = |k| sink.events().iter().filter(|e| e.kind == k).count();
+    assert_eq!((count(TraceKind::Miss), count(TraceKind::Hit)), (1, 5));
+    assert_eq!(loader.usage().pinned, 0);
+}
+
+#[test]
+fn gets_racing_a_changing_budget_never_pass_the_largest_budget() {
+    let fx = Fixture::new();
+    let loader = Arc::new(fx.open(BUDGET));
+    let (gate, stop) = (Gate::default(), Arc::new(AtomicBool::new(false)));
+    let sampler = sample_resident(&loader, &gate, &stop);
+    let workers = hammer(&fx, &loader, &gate, &fx.small(), 3, 120);
+    let resizer = {
+        let (loader, gate) = (Arc::clone(&loader), Arc::clone(&gate));
+        thread::spawn(move || {
+            for i in 0..30 {
+                let _turn = gate.read().unwrap();
+                let budget = if i % 2 == 0 { 6 * MIB } else { BUDGET };
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loader.set_budget(Budget(Bytes(budget)), deadline).unwrap();
+                drop(_turn);
+                thread::sleep(Duration::from_millis(3));
+            }
+        })
+    };
+    within(Duration::from_secs(120), move || {
+        for w in workers {
+            w.join().unwrap();
+        }
+        resizer.join().unwrap();
+    });
+    stop.store(true, Ordering::Relaxed);
+    let max = sampler.join().unwrap();
+    eprintln!("racing a resizer, max resident {} KiB", max >> 10);
+    check_after(&loader, max, BUDGET);
+}
+
+#[test]
+fn a_failed_read_uncharges_the_tensor_so_nothing_waits_on_it_forever() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let early = fx.index.by_name("blk.0.attn_q.weight").unwrap();
+    let late = fx.index.by_name("blk.13.ffn_up.weight").unwrap();
+    drop(loader.get(early).unwrap());
+    // Break the loader's contract on purpose: cut the file under it, so a `pread` of the cut part
+    // fails. Nothing reads the cut part through the mapping.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(fx.file.path())
+        .unwrap()
+        .set_len(fx.index.file_len().0 / 2)
+        .unwrap();
+    let before = loader.usage();
+    for _ in 0..2 {
+        assert!(matches!(loader.get(late), Err(LoadError::Io(_))));
+        assert_eq!(
+            loader.usage(),
+            before,
+            "a failed read leaves the ledger as it was"
+        );
+    }
+    assert_eq!(&loader.get(early).unwrap()[..], fx.expected(early));
+}
+
+#[test]
+fn the_loader_can_be_shared_between_threads() {
+    fn shareable<T: Send + Sync>() {}
+    shareable::<Loader>();
+}
