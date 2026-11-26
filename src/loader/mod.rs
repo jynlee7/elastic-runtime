@@ -78,6 +78,38 @@ const CHUNK: usize = 8 << 20;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget(pub Bytes);
 
+/// How the loader takes a tensor's pages out of RAM. Only [`Loader::open_with`] picks one, for the
+/// bench controls.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Evict {
+    /// `msync(MS_INVALIDATE)`: the pages leave RAM at once.
+    #[default]
+    Invalidate,
+    /// `madvise(MADV_DONTNEED)`: the pages stay in RAM. A control, which must break the budget.
+    DontNeed,
+}
+
+/// How the loader brings a tensor's pages into RAM, for a cold `get` and for a rewarm. Only
+/// [`Loader::open_with`] picks one, for the bench controls.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Warm {
+    /// Buffered `pread`s into the buffer cache.
+    #[default]
+    Pread,
+    /// No read: the guard's reads fault the pages in. A control, which must be slow.
+    Fault,
+}
+
+/// The eviction and warm paths of a [`Loader`]. The default is the design's.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Paths {
+    pub evict: Evict,
+    pub warm: Warm,
+}
+
 #[derive(Debug)]
 pub enum LoadError {
     /// One tensor is bigger than the whole budget.
@@ -211,6 +243,7 @@ pub struct Loader {
     /// Read-only, shared, and never remapped.
     map: FileMap,
     index: ModelIndex,
+    paths: Paths,
     state: Mutex<State>,
     /// Signalled when a warming tensor becomes resident or fails, when an invalidation ends, and
     /// when a rewarm ends. Waiters re-run their admission, so a spurious wakeup is harmless.
@@ -227,6 +260,20 @@ impl Loader {
         path: &Path,
         budget: Budget,
         policy: Box<dyn ResidencyPolicy>,
+    ) -> Result<Self, LoadError> {
+        Self::open_with(path, budget, policy, Paths::default())
+    }
+
+    /// [`Loader::open`] with the eviction and warm paths chosen, so the serve bench can run the
+    /// controls that must fail. The invalidation of the whole file at open runs in every mode, so
+    /// every control starts cold, and a hit still probes its pages. In [`Warm::Fault`] a rewarm
+    /// reads nothing either.
+    #[doc(hidden)]
+    pub fn open_with(
+        path: &Path,
+        budget: Budget,
+        policy: Box<dyn ResidencyPolicy>,
+        paths: Paths,
     ) -> Result<Self, LoadError> {
         if sys::page_size() as u64 != PAGE_SIZE {
             return Err(io::Error::other(format!(
@@ -251,6 +298,7 @@ impl Loader {
             file,
             map,
             index,
+            paths,
             state: Mutex::new(State {
                 ledger,
                 invalidating: 0,
@@ -549,6 +597,9 @@ impl Loader {
     /// Reads the pages of `run` into the buffer cache with buffered `pread`s of at most 8 MiB, into
     /// one bounce buffer.
     fn read_pages(&self, run: PageRun) -> io::Result<()> {
+        if self.paths.warm == Warm::Fault {
+            return Ok(());
+        }
         let range = self.byte_range(run);
         let mut buf = vec![0u8; range.len().min(CHUNK)];
         let mut at = range.start;
@@ -630,8 +681,13 @@ struct Invalidation<'l> {
 
 impl Invalidation<'_> {
     fn run(self) -> io::Result<()> {
+        let loader = self.loader;
         for &run in &self.runs {
-            self.loader.map.invalidate(self.loader.byte_range(run))?;
+            let range = loader.byte_range(run);
+            match loader.paths.evict {
+                Evict::Invalidate => loader.map.invalidate(range)?,
+                Evict::DontNeed => loader.map.advise_range(range, sys::MADV_DONTNEED)?,
+            }
         }
         Ok(())
     }
