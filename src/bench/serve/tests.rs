@@ -71,8 +71,8 @@ fn the_no_eviction_control_holds_only_above_3x_the_budget() {
         ..passing()
     };
     let budget = passing().budget.0;
-    assert!(Evict::None.holds(&at(3 * budget + 1), &[]));
-    assert!(!Evict::None.holds(&at(3 * budget), &[]));
+    assert!(holds(Evict::None, Warm::Pread, &at(3 * budget + 1), &[]));
+    assert!(!holds(Evict::None, Warm::Pread, &at(3 * budget), &[]));
 }
 
 #[test]
@@ -114,11 +114,16 @@ fn model() -> TempFile {
 }
 
 fn serve(file: &TempFile, evict: Evict) -> Report {
+    serve_with(file, evict, Warm::Pread)
+}
+
+fn serve_with(file: &TempFile, evict: Evict, warm: Warm) -> Report {
     let config = Config {
         model: file.path().to_owned(),
         budget: BUDGET,
         passes: 2,
         evict,
+        warm,
         stride: 1,
     };
     run(&config, |_, _| {}).unwrap()
@@ -166,4 +171,60 @@ fn with_eviction_off_the_mincore_bound_fails_and_the_control_holds() {
     assert!(report.holds, "{:?}", report.measured);
     // Only the first pass reads from SSD.
     assert_eq!(report.passes[1].misses, 0);
+}
+
+#[test]
+fn with_dontneed_eviction_the_mincore_bound_fails_and_the_control_holds() {
+    // DONTNEED leaves evicted pages in RAM. Under memory pressure the kernel may take them anyway,
+    // which would make the control look broken for a reason unrelated to the loader.
+    let calm = || SystemMemory::read().unwrap().pressure == crate::stats::PressureLevel::Normal;
+    let file = model();
+    let was_calm = calm();
+    let report = serve_with(&file, Evict::Dontneed, Warm::Pread);
+    assert!(verdict(&report, Check::Hashes));
+    if was_calm && calm() {
+        assert!(!verdict(&report, Check::Resident), "{:?}", report.measured);
+        assert!(report.holds);
+    } else {
+        eprintln!("pressure was not normal: the DONTNEED control's mincore bound not asserted");
+    }
+}
+
+#[test]
+fn the_fault_control_holds_only_if_throughput_and_faults_both_fail() {
+    let criteria = |throughput: bool, faults: bool| {
+        [
+            Criterion {
+                check: Check::Throughput,
+                value: 0.0,
+                limit: 0.0,
+                pass: throughput,
+            },
+            Criterion {
+                check: Check::MajorFaults,
+                value: 0.0,
+                limit: 0.0,
+                pass: faults,
+            },
+        ]
+    };
+    let m = |_: ()| passing();
+    assert!(holds(
+        Evict::Invalidate,
+        Warm::Fault,
+        &m(()),
+        &criteria(false, false)
+    ));
+    assert!(!holds(
+        Evict::Invalidate,
+        Warm::Fault,
+        &m(()),
+        &criteria(true, false)
+    ));
+    assert!(!holds(
+        Evict::Invalidate,
+        Warm::Fault,
+        &m(()),
+        &criteria(false, true)
+    ));
 }

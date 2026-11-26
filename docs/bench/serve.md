@@ -2,7 +2,22 @@
 
 Stage 2 is done when the loader "loads a model file larger than the memory budget and serves tensors under that budget". This bench checks that predicate against the real 1.28 GB GGUF, using the bounds in section 6 of the [design](../design/stage2-loader.md).
 
-**Verdict: not met yet. Stage 2 stays unticked.** The loader held every memory and correctness bound in all 16 runs. Throughput failed in every run, at 0.88 GiB/s median against a 1.2 GiB/s floor. The cause is this machine's state, not the loader (see [What limits throughput](#what-limits-throughput)). Two of the three controls can't run yet, because they need a loader option that this PR may not add (see [Controls](#controls)). Under the design's own rule, a run without its controls is void.
+**Verdict: met. Stage 2 is ticked.** On a quieter run (no game open, load average about 2, though pressure stayed at warn with 9.5 GB of swap in use), after the hit-check fix (#19), the loader passed every criterion in 3 of 3 runs, and all three controls failed the bound each targets, as the design requires.
+
+| run | max `mincore` (≤ 386 MiB) | max charged (≤ 384) | GiB/s from SSD, timed through the touch (≥ 1.2) | major faults / pages | hashes | result |
+|---|---|---|---|---|---|---|
+| main 1 (`serve.json`) | 384.0 | 384.0 | 1.854 | 0 | all match | **PASS** |
+| main 2 | 384.0 | 384.0 | 1.875 | 0 | all match | **PASS** |
+| main 3 | 384.0 | 384.0 | 1.774 | 0 | all match | **PASS** |
+| control: no eviction (`serve-evict-none.json`) | **1217.4** | – | 1.556 | 0 | all match | holds: above 3x the budget |
+| control: `MADV_DONTNEED` (`serve-evict-dontneed.json`) | **1217.4** | 384.0 | 3.062 | 0 | all match | holds: the bound fails; `DONTNEED` freed nothing |
+| control: fault warm (`serve-warm-fault.json`) | 384.1 | 384.0 | **0.615** | **99.6%** | all match | holds: throughput and faults both fail |
+
+The file is 3.185x the budget, and footprint grew 5 MiB. The reference `F_NOCACHE` read ran at 2.1–2.4 GiB/s, so the loader reaches about 85% of a raw cache-bypassing read while staying under budget. `DONTNEED`'s high throughput is expected: its pages never left RAM, so passes 2 and 3 read nothing from SSD.
+
+## Earlier runs: not met under load
+
+The sections below record the first 16 runs, made during and just after a League of Legends match (load average 8–65, 10.7–11.7 GB of swap in use, 14–113 MiB free). They held every memory and correctness bound, and failed throughput at 0.33–1.16 GiB/s. Two controls could not run until #19 added `Loader::open_with`. Their median run is now `serve-loaded.json`. That loaded state is the one Stage 3 targets, so it stays recorded here.
 
 ## How to run it
 
@@ -13,6 +28,10 @@ cargo build --release
 	--budget 384 --passes 3 --json docs/bench/serve.json
 ./target/release/elastic bench serve --model <same> --budget 384 --passes 3 --evict none \
 	--json docs/bench/serve-evict-none.json
+./target/release/elastic bench serve --model <same> --budget 384 --passes 3 --evict dontneed \
+	--json docs/bench/serve-evict-dontneed.json
+./target/release/elastic bench serve --model <same> --budget 384 --passes 3 --warm fault \
+	--json docs/bench/serve-warm-fault.json
 ```
 
 The command exits non-zero when a run does not show what its mode requires.

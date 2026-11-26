@@ -37,7 +37,7 @@ Apple M3, 16 GB, macOS 26. The CI runner is arm64 macOS but has different memory
 - [x] 1a. Pressure monitor
 - [x] 1b. Release bench
 - [x] 1c. Launch watcher
-- [ ] 2. Streaming loader ([design](docs/design/stage2-loader.md) chosen by arena; 5 PRs)
+- [x] 2. Streaming loader ([design](docs/design/stage2-loader.md) chosen by arena; 5 PRs)
 - [ ] 3. Elastic resizing
 - [ ] 4. Learned prefetch
 - [ ] 5. Menu-bar app (Swift `MenuBarExtra` vs a Rust tray crate, decided via `architect` once stage 3 exposes state)

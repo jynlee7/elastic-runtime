@@ -88,9 +88,13 @@ struct ServeArgs {
     /// Passes over every tensor, in file order.
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..))]
     passes: u64,
-    /// `none` is a control: the loader never evicts, and the run must overflow the budget.
+    /// `none` and `dontneed` are controls: the loader never evicts, or evicts with
+    /// `MADV_DONTNEED`, and the run must overflow the budget.
     #[arg(long, value_enum, default_value_t = serve::Evict::Invalidate)]
     evict: serve::Evict,
+    /// `fault` is a control: no `pread`, so guard reads fault the pages in and must be slow.
+    #[arg(long, value_enum, default_value_t = serve::Warm::Pread)]
+    warm: serve::Warm,
     /// Sample `mincore` and the other readings every this many gets.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     stride: u64,
@@ -210,6 +214,7 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
         budget: Bytes(args.budget << 20),
         passes: args.passes as usize,
         evict: args.evict,
+        warm: args.warm,
         stride: args.stride as usize,
     };
     let report = serve::run(&config, |n, p| {

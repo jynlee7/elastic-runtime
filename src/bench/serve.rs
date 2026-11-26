@@ -25,7 +25,7 @@ use super::release::{Stat, gib_per_s, nanos};
 use super::sys::{self, Faults};
 use crate::gguf::{TensorId, TensorInfo};
 use crate::loader::{
-    Budget, LoadError, Loader,
+    self, Budget, LoadError, Loader, Paths,
     policy::Lru,
     sys::{FileMap, page_size},
     trace::{TraceKind, TraceSink},
@@ -56,20 +56,39 @@ pub enum Evict {
     /// Control: the loader's budget is the file size, so it never evicts. The criteria still use
     /// the stated budget, and the run is void unless RAM then peaks above 3x that budget.
     None,
+    /// Control: evict with `madvise(MADV_DONTNEED)`, which leaves the pages in RAM. The `mincore`
+    /// bound must fail, or it would hold however the loader evicted.
+    Dontneed,
 }
 
-impl Evict {
-    /// Whether the run did what this mode exists to show. The loader must pass every criterion.
-    /// The no-eviction control must overflow the budget by far, or the `mincore` bound would hold
-    /// without the loader doing anything.
-    pub fn holds(self, measured: &Measured, criteria: &[Criterion]) -> bool {
-        match self {
-            Self::Invalidate => criteria.iter().all(|c| c.pass),
-            Self::None => {
-                measured.max_resident.0 as f64 > MIN_FILE_RATIO * measured.budget.0 as f64
-            }
-        }
+/// How the run warms a tensor before its guard is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Warm {
+    /// The loader as built: buffered `pread`s into the page cache.
+    Pread,
+    /// Control: no read, so the guard's reads fault the pages in. The throughput and major-fault
+    /// bounds must both fail, or they would hold without the `pread` path.
+    Fault,
+}
+
+/// Whether the run did what its modes exist to show. The loader as built must pass every
+/// criterion. Each control must break the bound it targets, or that bound proves nothing.
+pub fn holds(evict: Evict, warm: Warm, measured: &Measured, criteria: &[Criterion]) -> bool {
+    let fails = |check: Check| criteria.iter().any(|c| c.check == check && !c.pass);
+    if (evict, warm) == (Evict::Invalidate, Warm::Pread) {
+        return criteria.iter().all(|c| c.pass);
     }
+    let evict_holds = match evict {
+        Evict::Invalidate => true,
+        Evict::None => measured.max_resident.0 as f64 > MIN_FILE_RATIO * measured.budget.0 as f64,
+        Evict::Dontneed => fails(Check::Resident),
+    };
+    let warm_holds = match warm {
+        Warm::Pread => true,
+        Warm::Fault => fails(Check::Throughput) && fails(Check::MajorFaults),
+    };
+    evict_holds && warm_holds
 }
 
 #[derive(Clone, Debug)]
@@ -78,6 +97,7 @@ pub struct Config {
     pub budget: Bytes,
     pub passes: usize,
     pub evict: Evict,
+    pub warm: Warm,
     /// Sample every this many gets.
     pub stride: usize,
 }
@@ -233,6 +253,7 @@ pub struct Report {
     pub model: PathBuf,
     pub tensors: usize,
     pub evict: Evict,
+    pub warm: Warm,
     pub budget: Bytes,
     /// What the loader was opened with: the budget, or the file size for `--evict none`.
     pub loader_budget: Bytes,
@@ -414,12 +435,27 @@ pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result
     let (reference, expected) = reference(&config.model, &tensors)?;
 
     let loader_budget = match config.evict {
-        Evict::Invalidate => config.budget,
+        Evict::Invalidate | Evict::Dontneed => config.budget,
         Evict::None => Bytes(file.0.next_multiple_of(page_size() as u64)),
     };
+    let paths = Paths {
+        evict: match config.evict {
+            Evict::Dontneed => loader::Evict::DontNeed,
+            Evict::Invalidate | Evict::None => loader::Evict::Invalidate,
+        },
+        warm: match config.warm {
+            Warm::Pread => loader::Warm::Pread,
+            Warm::Fault => loader::Warm::Fault,
+        },
+    };
     let footprint_before = self_footprint()?;
-    let loader = Loader::open(&config.model, Budget(loader_budget), Box::new(Lru::new()))
-        .map_err(load_err)?;
+    let loader = Loader::open_with(
+        &config.model,
+        Budget(loader_budget),
+        Box::new(Lru::new()),
+        paths,
+    )
+    .map_err(load_err)?;
     let resident_after_open = loader.resident_bytes()?;
     let mut sampler = Sampler {
         loader: &loader,
@@ -479,6 +515,7 @@ pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result
         model: config.model.clone(),
         tensors: tensors.len(),
         evict: config.evict,
+        warm: config.warm,
         budget: config.budget,
         loader_budget,
         stride: config.stride,
@@ -491,7 +528,7 @@ pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result
         after: SystemMemory::read()?,
         passes,
         samples,
-        holds: config.evict.holds(&measured, &criteria),
+        holds: holds(config.evict, config.warm, &measured, &criteria),
         measured,
         criteria,
     })
@@ -500,12 +537,13 @@ pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result
 impl Report {
     pub fn to_markdown(&self) -> String {
         let mut out = format!(
-            "{} tensors, {:.0} MiB file, budget {:.0} MiB (loader opened with {:.0} MiB), evict {:?}, sampled every {} gets.\n\n",
+            "{} tensors, {:.0} MiB file, budget {:.0} MiB (loader opened with {:.0} MiB), evict {:?}, warm {:?}, sampled every {} gets.\n\n",
             self.tensors,
             mib(self.measured.file),
             mib(self.budget),
             mib(self.loader_budget),
             self.evict,
+            self.warm,
             self.stride,
         );
         out += "| criterion | value | limit | result |\n|---|---|---|---|\n";
@@ -550,13 +588,15 @@ impl Report {
             self.after.pressure,
             self.before.swap.used.0 >> 20,
             self.after.swap.used.0 >> 20,
-            match (self.evict, self.holds) {
-                (Evict::Invalidate, true) => "PASS: every criterion holds.",
-                (Evict::Invalidate, false) => "FAIL: a criterion does not hold.",
-                (Evict::None, true) =>
-                    "Control holds: with no eviction, mincore peaked above 3x the budget.",
-                (Evict::None, false) =>
-                    "Control BROKEN: mincore never passed 3x the budget, so the bound proves nothing. The run is void.",
+            match (
+                (self.evict, self.warm) == (Evict::Invalidate, Warm::Pread),
+                self.holds
+            ) {
+                (true, true) => "PASS: every criterion holds.",
+                (true, false) => "FAIL: a criterion does not hold.",
+                (false, true) => "Control holds: the bound it targets failed, as it must.",
+                (false, false) =>
+                    "Control BROKEN: the bound it targets held anyway, so that bound proves nothing. The run is void.",
             }
         );
         out
