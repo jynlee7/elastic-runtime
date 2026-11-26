@@ -1,15 +1,18 @@
-//! End to end: launch a real game-category app and see the event.
+//! End to end: launch and quit a real game-category app and see both events.
 //!
-//! Needs a logged-in GUI session, so it only runs with `ELASTIC_E2E_LAUNCHES=1`. CI leaves it
-//! off until someone confirms the arm64 runner's session delivers launch notifications.
+//! Needs a logged-in GUI session, so it is `#[ignore]`d. Run it with
+//! `cargo test --test launches -- --ignored`.
 
 use std::{
     process::Command,
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
-use elastic::launches;
+use elastic::launches::{self, AppEvent, AppsChanged, GameRules};
+
+const CHESS_ID: &str = "com.apple.Chess";
 
 /// Launch/kill cycles. A pid-only scan missed launches whose first sighting was `xpcproxy`.
 const CYCLES: usize = 3;
@@ -38,15 +41,47 @@ impl Drop for KillChess {
     }
 }
 
-#[test]
-fn launching_chess_reports_a_game() {
-    if std::env::var_os("ELASTIC_E2E_LAUNCHES").is_none() {
-        eprintln!("skipped: set ELASTIC_E2E_LAUNCHES=1 to run");
-        return;
+/// Receive changes until one holds a Chess event matching `want`, or `timeout` passes.
+fn chess_event(
+    changes: &mpsc::Receiver<AppsChanged>,
+    timeout: Duration,
+    want: fn(&AppEvent) -> bool,
+) -> Option<(AppEvent, AppsChanged)> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let change = changes.recv_timeout(left).ok()?;
+        let event = change.events.iter().find(|e| {
+            let (AppEvent::Launch { app, .. } | AppEvent::Quit { app, .. }) = e;
+            app.bundle_id.as_deref() == Some(CHESS_ID) && want(e)
+        });
+        if let Some(event) = event.cloned() {
+            return Some((event, change));
+        }
     }
+}
+
+fn chess_in(change: &AppsChanged) -> bool {
+    change
+        .running
+        .iter()
+        .any(|app| app.bundle_id.as_deref() == Some(CHESS_ID))
+}
+
+#[test]
+#[ignore = "needs a logged-in GUI session"]
+fn chess_launch_and_quit_are_reported() {
     assert!(!chess_running(), "Chess is already running; quit it first");
 
-    let watcher = launches::watch().unwrap();
+    let (tx, changes) = mpsc::channel();
+    let _watcher = launches::watch(GameRules::default(), move |change| {
+        let _ = tx.send(change);
+    })
+    .unwrap();
+    let baseline = changes.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(baseline.events.is_empty());
+    assert!(!chess_in(&baseline));
+
     for cycle in 1..=CYCLES {
         let kill = KillChess;
         let launched = Instant::now();
@@ -57,28 +92,34 @@ fn launching_chess_reports_a_game() {
                 .unwrap()
                 .success()
         );
-
-        let deadline = launched + Duration::from_secs(3);
-        let event = loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match watcher.recv_timeout(left) {
-                Some(e) if e.bundle_id.as_deref() == Some("com.apple.Chess") => break e,
-                Some(_) => {}
-                None => panic!("launch {cycle} of {CYCLES}: no Chess launch event within 3 s"),
-            }
+        let (event, change) = chess_event(&changes, Duration::from_secs(3), |e| {
+            matches!(e, AppEvent::Launch { .. })
+        })
+        .unwrap_or_else(|| panic!("launch {cycle}: no Chess launch event within 3 s"));
+        let AppEvent::Launch { app, .. } = event else {
+            unreachable!()
         };
-        assert!(event.is_game);
+        eprintln!(
+            "cycle {cycle}: launch seen {:?} after open",
+            launched.elapsed()
+        );
+        assert!(app.is_game);
         assert_eq!(
-            event.category.as_ref().map(|c| c.as_str()),
+            app.category.as_ref().map(|c| c.as_str()),
             Some("public.app-category.board-games")
         );
-        assert_eq!(event.name, "Chess");
-        assert!(event.path.ends_with("Chess.app"));
+        assert_eq!(app.name, "Chess");
+        assert!(app.path.ends_with("Chess.app"));
+        assert!(chess_in(&change), "Chess missing from running after launch");
 
         drop(kill);
-        assert!(
-            !chess_running(),
-            "launch {cycle}: Chess still running after pkill"
-        );
+        let exited = Instant::now();
+        assert!(!chess_running(), "cycle {cycle}: Chess still running");
+        let (_, change) = chess_event(&changes, Duration::from_millis(300), |e| {
+            matches!(e, AppEvent::Quit { .. })
+        })
+        .unwrap_or_else(|| panic!("quit {cycle}: no Chess quit event within 300 ms of the exit"));
+        eprintln!("cycle {cycle}: quit seen {:?} after exit", exited.elapsed());
+        assert!(!chess_in(&change), "Chess still in running after quit");
     }
 }

@@ -1,4 +1,4 @@
-//! Poll the process list and report each pid that starts running the main executable of an app.
+//! Poll the process list and report the foreground apps that start and stop running.
 
 use std::{
     collections::HashMap,
@@ -7,15 +7,17 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use super::{BundleInfo, LaunchEvent, classify, enclosing_app, sys};
+use serde::{Serialize, Serializer};
+
+use super::{AppCategory, BundleInfo, enclosing_app, sys};
 
 /// Time between process list scans. Apps take seconds to load, so this is the latency we pay.
+/// A quit is seen within one interval too: an exited pid leaves the list about 1 ms after exit.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// How long after a pid first appears we keep re-reading its path. launchd's `xpcproxy` execs
@@ -24,56 +26,131 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// before wrapping, so that doesn't happen within one interval.
 const EXEC_WINDOW: Duration = Duration::from_secs(2);
 
-/// A stream of [`LaunchEvent`]s. Dropping it stops the watcher thread.
+/// A foreground app's identity, resolved once from its bundle when its pid execs it.
+#[derive(Clone, Debug, Serialize)]
+pub struct App {
+    pub pid: i32,
+    pub bundle_id: Option<String>,
+    pub name: String,
+    pub path: PathBuf,
+    pub category: Option<AppCategory>,
+    pub is_game: bool,
+}
+
+/// An app starting or stopping. `at` is when a scan saw it, as seconds since the Unix epoch in
+/// JSON.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+pub enum AppEvent {
+    Launch {
+        #[serde(serialize_with = "unix_seconds")]
+        at: SystemTime,
+        #[serde(flatten)]
+        app: App,
+    },
+    Quit {
+        #[serde(serialize_with = "unix_seconds")]
+        at: SystemTime,
+        #[serde(flatten)]
+        app: App,
+    },
+}
+
+/// Sent whenever the set of running foreground apps changes, and once at start with the baseline.
+#[derive(Clone, Debug)]
+pub struct AppsChanged {
+    pub at: SystemTime,
+    /// Launches and quits since the last message. Empty in the baseline message.
+    pub events: Vec<AppEvent>,
+    /// Every foreground app running now, the baseline's apps included, by pid.
+    pub running: Vec<App>,
+}
+
+/// Which apps count as games: the declared category, plus bundle ids the user names. Many Steam
+/// and Windows-port games declare no category.
+#[derive(Clone, Debug, Default)]
+pub struct GameRules {
+    pub extra: Vec<String>,
+}
+
+impl GameRules {
+    fn is_game(&self, category: Option<&AppCategory>, bundle_id: Option<&str>) -> bool {
+        category.is_some_and(AppCategory::is_game)
+            || bundle_id.is_some_and(|id| self.extra.iter().any(|extra| extra == id))
+    }
+}
+
+fn unix_seconds<S: Serializer>(at: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
+    let secs = at
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+    s.serialize_f64(secs)
+}
+
+/// Handle to the watcher thread. Dropping it stops the thread.
 pub struct Watcher {
-    events: Receiver<LaunchEvent>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
-/// Start watching for app launches. Apps already running are not reported.
+/// Start watching. `on_change` runs on the watcher thread, first with the baseline (the apps
+/// already running, no events), then on each launch or quit. The thread ends, dropping
+/// `on_change`, if the process list can't be read.
 ///
 /// The first scan completes before this returns, so an app launched afterwards is seen.
-pub fn watch() -> io::Result<Watcher> {
+pub fn watch(
+    rules: GameRules,
+    mut on_change: impl FnMut(AppsChanged) + Send + 'static,
+) -> io::Result<Watcher> {
     let mut seen = Procs::new();
-    // The baseline: what runs now is not a launch.
-    update(&mut seen, sys::list_pids()?, Instant::now(), read_path);
-    let (tx, events) = mpsc::channel();
+    let at = SystemTime::now();
+    update(
+        &mut seen,
+        sys::list_pids()?,
+        Instant::now(),
+        read_path,
+        |pid, exe| app(pid, exe, &rules),
+        at,
+    );
+    let baseline = AppsChanged {
+        at,
+        events: Vec::new(),
+        running: running(&seen),
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let thread = thread::Builder::new()
         .name("launch-watcher".into())
         .spawn({
             let stop = Arc::clone(&stop);
             move || {
+                on_change(baseline);
                 while !stop.load(Ordering::Relaxed) {
                     thread::sleep(POLL_INTERVAL);
-                    if scan(&mut seen, &tx).is_err() {
-                        return;
+                    let Ok(pids) = sys::list_pids() else { return };
+                    let at = SystemTime::now();
+                    let events = update(
+                        &mut seen,
+                        pids,
+                        Instant::now(),
+                        read_path,
+                        |pid, exe| app(pid, exe, &rules),
+                        at,
+                    );
+                    if !events.is_empty() {
+                        on_change(AppsChanged {
+                            at,
+                            events,
+                            running: running(&seen),
+                        });
                     }
                 }
             }
         })?;
     Ok(Watcher {
-        events,
         stop,
         thread: Some(thread),
     })
-}
-
-impl Watcher {
-    /// The next launch, or `None` if `timeout` passes first.
-    pub fn recv_timeout(&self, timeout: Duration) -> Option<LaunchEvent> {
-        self.events.recv_timeout(timeout).ok()
-    }
-}
-
-/// Blocks until the next launch. Ends if the watcher thread died.
-impl Iterator for Watcher {
-    type Item = LaunchEvent;
-
-    fn next(&mut self) -> Option<LaunchEvent> {
-        self.events.recv().ok()
-    }
 }
 
 impl Drop for Watcher {
@@ -89,6 +166,8 @@ impl Drop for Watcher {
 struct Proc {
     exe: PathBuf,
     first_seen: Instant,
+    /// Set when `exe` is the main executable of a foreground app.
+    app: Option<App>,
 }
 
 /// Running processes by pid. A pid whose path can't be read (it exited, or isn't ours to
@@ -99,21 +178,16 @@ fn read_path(pid: libc::pid_t) -> Option<PathBuf> {
     sys::pid_path(pid).ok()
 }
 
-/// Report launches since the last scan and update `seen`. `Err` means the receiver is gone or
-/// the process list can't be read.
-fn scan(seen: &mut Procs, tx: &Sender<LaunchEvent>) -> Result<(), ()> {
-    let pids = sys::list_pids().map_err(drop)?;
-    let at = SystemTime::now();
-    for (pid, exe) in update(seen, pids, Instant::now(), read_path) {
-        if let Some(event) = launch(pid, &exe, at) {
-            tx.send(event).map_err(drop)?;
-        }
-    }
-    Ok(())
+fn running(seen: &Procs) -> Vec<App> {
+    let mut apps: Vec<App> = seen.values().filter_map(|proc| proc.app.clone()).collect();
+    apps.sort_unstable_by_key(|app| app.pid);
+    apps
 }
 
-/// Update `seen` to the running `pids` at `now` and return each pid whose executable path is new
-/// or changed. `read` is called only for pids first seen within [`EXEC_WINDOW`].
+/// Update `seen` to the running `pids` at `now` and return the launches and quits, stamped `at`.
+/// Quits of pids that left the list come first, then each pid in order: the quit of an app it
+/// stopped being, then the launch of the app it became. `read` is called only for pids first
+/// seen within [`EXEC_WINDOW`]; `resolve` for each new or changed path.
 ///
 /// Comparing paths, not just pids, matters because launchd starts an app as `xpcproxy` and
 /// then execs the app's executable in the same pid about 40 ms later. A scan that lands in
@@ -123,10 +197,23 @@ fn update(
     mut pids: Vec<libc::pid_t>,
     now: Instant,
     mut read: impl FnMut(libc::pid_t) -> Option<PathBuf>,
-) -> Vec<(libc::pid_t, PathBuf)> {
+    mut resolve: impl FnMut(libc::pid_t, &Path) -> Option<App>,
+    at: SystemTime,
+) -> Vec<AppEvent> {
     pids.sort_unstable();
-    seen.retain(|pid, _| pids.binary_search(pid).is_ok());
-    let mut changed = Vec::new();
+    let mut gone: Vec<(libc::pid_t, App)> = Vec::new();
+    seen.retain(|&pid, proc| {
+        let alive = pids.binary_search(&pid).is_ok();
+        if !alive && let Some(app) = proc.app.take() {
+            gone.push((pid, app));
+        }
+        alive
+    });
+    gone.sort_unstable_by_key(|&(pid, _)| pid);
+    let mut events: Vec<AppEvent> = gone
+        .into_iter()
+        .map(|(_, app)| AppEvent::Quit { at, app })
+        .collect();
     for pid in pids {
         let first_seen = match seen.get(&pid) {
             Some(proc) if now - proc.first_seen >= EXEC_WINDOW => continue,
@@ -134,20 +221,37 @@ fn update(
             None => now,
         };
         let Some(exe) = read(pid) else { continue };
-        if seen.get(&pid).is_none_or(|proc| proc.exe != exe) {
-            changed.push((pid, exe.clone()));
+        if seen.get(&pid).is_some_and(|proc| proc.exe == exe) {
+            continue;
         }
-        seen.insert(pid, Proc { exe, first_seen });
+        if let Some(app) = seen.remove(&pid).and_then(|proc| proc.app) {
+            events.push(AppEvent::Quit { at, app });
+        }
+        let app = resolve(pid, &exe);
+        if let Some(app) = &app {
+            events.push(AppEvent::Launch {
+                at,
+                app: app.clone(),
+            });
+        }
+        seen.insert(
+            pid,
+            Proc {
+                exe,
+                first_seen,
+                app,
+            },
+        );
     }
-    changed
+    events
 }
 
-/// The event for `pid` running `exe`, if it is the main executable of a foreground app.
+/// The app `pid` is running at `exe`, if `exe` is the main executable of a foreground app.
 ///
 /// Every other executable in the bundle is skipped, so one launch is one event: nested helper
 /// apps (`Game.app/Contents/Frameworks/Helper.app/...`) and siblings of the main executable
 /// in `Contents/MacOS`, such as a launcher's crash handler.
-fn launch(pid: libc::pid_t, exe: &Path, at: SystemTime) -> Option<LaunchEvent> {
+fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
     let path = enclosing_app(exe)?;
     let bundle = BundleInfo::read(&path).ok()?;
     if exe != bundle.executable || bundle.background_only {
@@ -156,13 +260,12 @@ fn launch(pid: libc::pid_t, exe: &Path, at: SystemTime) -> Option<LaunchEvent> {
     let name = bundle
         .name
         .or_else(|| Some(path.file_stem()?.to_string_lossy().into_owned()))?;
-    Some(LaunchEvent {
-        at,
+    Some(App {
         pid,
+        is_game: rules.is_game(bundle.category.as_ref(), bundle.bundle_id.as_deref()),
         bundle_id: bundle.bundle_id,
         name,
         path,
-        is_game: classify(bundle.category.as_ref()),
         category: bundle.category,
     })
 }
@@ -192,12 +295,12 @@ mod tests {
         }
 
         /// Scan at `ms` after start with `procs` running (`None`: path unreadable) and return
-        /// `(pid, bundle id)` of each launch reported.
-        fn at(
+        /// the events as `(kind, pid, bundle id)`.
+        fn events(
             &mut self,
             ms: u64,
             procs: &[(libc::pid_t, Option<&str>)],
-        ) -> Vec<(libc::pid_t, String)> {
+        ) -> Vec<(&'static str, libc::pid_t, String)> {
             let now = self.start + Duration::from_millis(ms);
             let pids = procs.iter().map(|&(pid, _)| pid).collect();
             let read = |pid| {
@@ -205,10 +308,36 @@ mod tests {
                 let exe = procs.iter().find(|&&(p, _)| p == pid)?.1?;
                 Some(PathBuf::from(exe))
             };
-            update(&mut self.seen, pids, now, read)
+            let rules = GameRules::default();
+            let resolve = |pid, exe: &Path| app(pid, exe, &rules);
+            update(&mut self.seen, pids, now, read, resolve, SystemTime::now())
                 .into_iter()
-                .filter_map(|(pid, exe)| launch(pid, &exe, SystemTime::now()))
-                .map(|e| (e.pid, e.bundle_id.unwrap_or_default()))
+                .map(|event| match event {
+                    AppEvent::Launch { app, .. } => ("launch", app),
+                    AppEvent::Quit { app, .. } => ("quit", app),
+                })
+                .map(|(kind, app)| (kind, app.pid, app.bundle_id.unwrap_or_default()))
+                .collect()
+        }
+
+        /// Like [`Scans::events`], keeping only launches.
+        fn at(
+            &mut self,
+            ms: u64,
+            procs: &[(libc::pid_t, Option<&str>)],
+        ) -> Vec<(libc::pid_t, String)> {
+            let launches = self.events(ms, procs).into_iter();
+            launches
+                .filter(|e| e.0 == "launch")
+                .map(|(_, pid, id)| (pid, id))
+                .collect()
+        }
+
+        /// Pids and bundle ids of the apps running now.
+        fn running(&self) -> Vec<(libc::pid_t, String)> {
+            running(&self.seen)
+                .into_iter()
+                .map(|app| (app.pid, app.bundle_id.unwrap_or_default()))
                 .collect()
         }
     }
@@ -299,5 +428,87 @@ mod tests {
         scans.at(0, &[(7, Some(CALCULATOR))]);
         scans.at(100, &[]);
         assert_eq!(scans.at(5000, &[(7, Some(CHESS))]), chess(7));
+    }
+
+    #[test]
+    fn quit_is_reported_once() {
+        let mut scans = Scans::new();
+        scans.events(0, &[]);
+        scans.events(100, &[(7, Some(CHESS))]);
+        assert_eq!(scans.running(), chess(7));
+        assert_eq!(
+            scans.events(200, &[]),
+            [("quit", 7, "com.apple.Chess".to_owned())]
+        );
+        assert_eq!(scans.running(), []);
+        assert_eq!(scans.events(300, &[]), []);
+    }
+
+    #[test]
+    fn quit_of_a_non_app_pid_is_not_reported() {
+        let mut scans = Scans::new();
+        scans.events(0, &[(7, Some(XPCPROXY))]);
+        assert_eq!(scans.events(100, &[]), []);
+    }
+
+    #[test]
+    fn baseline_apps_are_running_but_not_launches_and_quit_when_they_exit() {
+        let mut scans = Scans::new();
+        scans.at(0, &[(7, Some(CHESS))]);
+        assert_eq!(scans.running(), chess(7));
+        assert_eq!(scans.events(100, &[(7, Some(CHESS))]), []);
+        assert_eq!(
+            scans.events(200, &[]),
+            [("quit", 7, "com.apple.Chess".to_owned())]
+        );
+    }
+
+    #[test]
+    fn pid_reused_by_another_app_reports_a_quit_then_a_launch() {
+        let calculator = "com.apple.calculator".to_owned();
+        let mut scans = Scans::new();
+        scans.events(0, &[(7, Some(CHESS))]);
+        assert_eq!(
+            scans.events(100, &[(7, Some(CALCULATOR))]),
+            [
+                ("quit", 7, "com.apple.Chess".to_owned()),
+                ("launch", 7, calculator.clone())
+            ]
+        );
+        assert_eq!(scans.running(), [(7, calculator)]);
+    }
+
+    #[test]
+    fn pid_reused_after_a_scan_without_it_reports_a_quit_then_a_launch() {
+        let mut scans = Scans::new();
+        scans.events(0, &[(7, Some(CHESS))]);
+        let events = scans.events(100, &[]);
+        assert_eq!(events, [("quit", 7, "com.apple.Chess".to_owned())]);
+        let events = scans.events(5000, &[(7, Some(CALCULATOR))]);
+        assert_eq!(events, [("launch", 7, "com.apple.calculator".to_owned())]);
+    }
+
+    #[test]
+    fn extra_bundle_ids_make_a_game() {
+        let exe = Path::new(CALCULATOR);
+        assert!(!app(1, exe, &GameRules::default()).unwrap().is_game);
+        let rules = GameRules {
+            extra: vec!["com.apple.calculator".into()],
+        };
+        assert!(app(1, exe, &rules).unwrap().is_game);
+    }
+
+    #[test]
+    fn events_serialize_with_a_tag_and_flat_app_fields() {
+        let app = app(7, Path::new(CHESS), &GameRules::default()).unwrap();
+        let event = AppEvent::Quit {
+            at: UNIX_EPOCH + Duration::from_millis(1500),
+            app,
+        };
+        let json: serde_json::Value = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["event"], "quit");
+        assert_eq!(json["at"], 1.5);
+        assert_eq!(json["pid"], 7);
+        assert_eq!(json["is_game"], true);
     }
 }

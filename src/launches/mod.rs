@@ -1,4 +1,4 @@
-//! Notice when an app launches, so the runtime can shrink during a game's load instead of
+//! Notice when an app launches or quits, so the runtime can shrink during a game's load instead of
 //! after memory pressure hits.
 //!
 //! # Mechanism
@@ -20,46 +20,16 @@
 //! # What counts as a game
 //!
 //! The bundle's `LSApplicationCategoryType`. Many Steam and Windows-port games declare none,
-//! so they are reported with `is_game: false`. [`classify`] is the one place to add an
-//! override, e.g. a user list of bundle ids or paths read from a config file.
+//! so they are reported with `is_game: false` unless [`GameRules::extra`] names their bundle id.
+//!
+//! # Quits
+//!
+//! The same scan sees an app's pid leave the list, so a quit is reported within one poll
+//! interval of the exit, and every message carries the full set of running apps.
 
 mod bundle;
 mod sys;
 mod watcher;
 
-use std::{
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-use serde::{Serialize, Serializer};
-
 pub use bundle::{AppCategory, BundleInfo, enclosing_app};
-pub use watcher::{Watcher, watch};
-
-/// One application launch.
-#[derive(Clone, Debug, Serialize)]
-pub struct LaunchEvent {
-    /// When we received the notification, as seconds since the Unix epoch in JSON.
-    #[serde(serialize_with = "unix_seconds")]
-    pub at: SystemTime,
-    pub pid: i32,
-    pub bundle_id: Option<String>,
-    pub name: String,
-    pub path: PathBuf,
-    pub category: Option<AppCategory>,
-    pub is_game: bool,
-}
-
-/// Decide whether a launch is a game. Today that is the declared category alone.
-pub fn classify(category: Option<&AppCategory>) -> bool {
-    category.is_some_and(AppCategory::is_game)
-}
-
-fn unix_seconds<S: Serializer>(at: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
-    let secs = at
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64();
-    s.serialize_f64(secs)
-}
+pub use watcher::{App, AppEvent, AppsChanged, GameRules, Watcher, watch};
