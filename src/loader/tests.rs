@@ -388,18 +388,20 @@ fn a_hit_reads_back_pages_the_kernel_took_with_pread_without_an_audit() {
     assert_eq!(&guard[..], fx.expected(id));
     let faults = Faults::now().since(before);
 
+    // Under pressure the kernel may take pages again between the get and the audit, or during
+    // the read, so both checks are asserted only when pressure stayed normal throughout.
     if calm && pressure_is_normal() {
         assert_eq!(faults.major, 0, "the guard's reads faulted from disk");
+        assert_eq!(
+            stolen, 0,
+            "the get returned a guard over {stolen} bytes that are out of RAM"
+        );
     } else {
         eprintln!(
-            "pressure was not normal: {} major faults not asserted",
+            "pressure was not normal: {} major faults and {stolen} stolen bytes not asserted",
             faults.major
         );
     }
-    assert_eq!(
-        stolen, 0,
-        "the get returned a guard over {stolen} bytes that are out of RAM"
-    );
 }
 
 #[test]

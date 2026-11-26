@@ -352,6 +352,23 @@ fn stolen_pages_are_returned_once_on_the_next_hit() {
 }
 
 #[test]
+fn stolen_runs_records_the_same_gaps_as_one_call_per_run() {
+    // Unsorted, overlapping and out-of-span runs, recorded in one batch, merge to the same
+    // rewarm as the one-at-a-time calls above.
+    let specs = TensorSpec::packed([(8, None)]);
+    let mut r = ledger(&specs, 8);
+    get(&mut r, 0);
+    r.unpin(id(0), T0);
+    r.stolen_runs(id(0), [run(7, 5), run(4, 1), run(2, 2), run(3, 1)], T0);
+    assert_eq!(
+        r.admit(id(0), Intent::Pin, T0),
+        Ok(Access::Hit {
+            rewarm: vec![run(2, 3), run(7, 1)]
+        })
+    );
+}
+
+#[test]
 fn stolen_is_ignored_for_tensors_that_are_not_resident() {
     let specs = TensorSpec::packed([(4, None)]);
     let mut r = ledger(&specs, 8);

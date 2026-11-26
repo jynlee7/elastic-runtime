@@ -570,19 +570,35 @@ impl Residency {
     /// failed to read it back. The ledger keeps charging it. The next pinning `admit` returns the
     /// gap as `rewarm`.
     pub fn stolen(&mut self, id: TensorId, run: PageRun, at: Duration) {
+        self.stolen_runs(id, [run], at);
+    }
+
+    /// Records several stolen runs of one tensor at once: each is clipped to the tensor's span,
+    /// and the tensor's list is merged once, not once per run, so many small gaps cost one sort
+    /// under the caller's lock.
+    pub fn stolen_runs(
+        &mut self,
+        id: TensorId,
+        runs: impl IntoIterator<Item = PageRun>,
+        at: Duration,
+    ) {
         let slot = &mut self.core.slots[id.index()];
         if !matches!(slot.state, TensorState::Resident { .. }) {
             return;
         }
-        let start = run.start.max(slot.span.start);
-        let end = run.end().min(slot.span.end);
-        if start >= end {
+        let span = slot.span.clone();
+        let before = slot.stolen.len();
+        slot.stolen.extend(runs.into_iter().filter_map(|run| {
+            let start = run.start.max(span.start);
+            let end = run.end().min(span.end);
+            (start < end).then_some(PageRun {
+                start,
+                len: end - start,
+            })
+        }));
+        if slot.stolen.len() == before {
             return;
         }
-        slot.stolen.push(PageRun {
-            start,
-            len: end - start,
-        });
         slot.stolen = normalize(std::mem::take(&mut slot.stolen));
         self.trace(at, id, TraceKind::Stolen);
     }

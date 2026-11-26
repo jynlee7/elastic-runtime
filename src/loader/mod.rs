@@ -425,8 +425,10 @@ impl Loader {
         if !stolen.is_empty() {
             let mut st = self.lock();
             let at = self.now();
-            for (id, run) in stolen {
-                st.ledger.stolen(id, run, at);
+            // `stolen` is in tensor order, so each tensor's runs are adjacent: one merge each.
+            for group in stolen.chunk_by(|a, b| a.0 == b.0) {
+                st.ledger
+                    .stolen_runs(group[0].0, group.iter().map(|&(_, run)| run), at);
             }
         }
         Ok(Audit {
@@ -541,9 +543,7 @@ impl Loader {
                 let missing = self.missing_pages(span)?;
                 st = self.lock();
                 let at = self.now();
-                for run in missing {
-                    st.ledger.stolen(id, run, at);
-                }
+                st.ledger.stolen_runs(id, missing, at);
                 probed = true;
                 continue;
             }
@@ -591,6 +591,7 @@ impl Loader {
             loader: self,
             id,
             runs,
+            read: 0,
         })
     }
 
@@ -644,15 +645,16 @@ enum Admitted<'l> {
 struct Rewarm<'l> {
     loader: &'l Loader,
     id: TensorId,
-    /// Not yet read back, in file order.
+    /// The runs to read back, in file order. `runs[read..]` are not read yet.
     runs: Vec<PageRun>,
+    read: usize,
 }
 
 impl Rewarm<'_> {
     fn run(mut self) -> io::Result<()> {
-        while let Some(&run) = self.runs.first() {
+        while let Some(&run) = self.runs.get(self.read) {
             self.loader.read_pages(run)?;
-            self.runs.remove(0);
+            self.read += 1;
         }
         Ok(())
     }
@@ -663,9 +665,8 @@ impl Drop for Rewarm<'_> {
         {
             let mut st = self.loader.lock();
             let at = self.loader.now();
-            for &run in &self.runs {
-                st.ledger.stolen(self.id, run, at);
-            }
+            st.ledger
+                .stolen_runs(self.id, self.runs[self.read..].iter().copied(), at);
             st.rewarming.remove(&self.id);
         }
         self.loader.changed.notify_all();
