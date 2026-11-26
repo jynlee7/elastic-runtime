@@ -1,5 +1,6 @@
 //! Eviction and prefetch policy, the default `Lru`, and a deterministic replay.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use super::ledger::{Access, Intent, Residency, ResidencyView, TensorId, TensorSpec, TensorState};
@@ -86,25 +87,25 @@ impl ResidencyPolicy for Lru {
         if !self.block_prefetch {
             return Vec::new();
         }
-        let held: u64 = view
-            .group_members(id)
-            .iter()
-            .filter(|&&t| t != id && view.state(t) != TensorState::Cold)
-            .map(|&t| view.pages(t))
-            .sum();
-        let mut room = view
-            .budget_pages()
-            .saturating_sub(view.pages(id))
-            .saturating_sub(held);
+        // Room is counted in distinct pages: neighbours share boundary pages, so summing
+        // per-tensor page counts would charge a shared page twice and block a prefetch that fits.
+        let mut covered = vec![view.span(id)];
+        for &t in view.group_members(id) {
+            if t != id && view.state(t) != TensorState::Cold {
+                add_pages(&mut covered, view.span(t));
+            }
+        }
+        let budget = view.budget_pages();
         let mut siblings = Vec::new();
         for &t in view.group_members(id) {
             if t == id || view.state(t) != TensorState::Cold {
                 continue;
             }
-            match room.checked_sub(view.pages(t)) {
-                Some(left) => room = left,
-                None => break,
+            let mut with_t = covered.clone();
+            if distinct_pages(add_pages(&mut with_t, view.span(t))) > budget {
+                break;
             }
+            covered = with_t;
             siblings.push(t);
         }
         for &t in &siblings {
@@ -112,6 +113,25 @@ impl ResidencyPolicy for Lru {
         }
         siblings
     }
+}
+
+/// Adds `span` to a set of disjoint page ranges, merging overlaps, and returns the set.
+fn add_pages(ranges: &mut Vec<Range<u64>>, span: Range<u64>) -> &[Range<u64>] {
+    ranges.push(span);
+    ranges.sort_by_key(|r| r.start);
+    let mut merged: Vec<Range<u64>> = Vec::with_capacity(ranges.len());
+    for r in ranges.drain(..) {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    *ranges = merged;
+    ranges
+}
+
+fn distinct_pages(ranges: &[Range<u64>]) -> u64 {
+    ranges.iter().map(|r| r.end - r.start).sum()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -247,6 +267,21 @@ mod tests {
             (1, 19, 0),
             "{stats:?}"
         );
+    }
+
+    #[test]
+    fn shared_boundary_pages_are_counted_once_when_prefetching() {
+        // Greptile on #13: three tensors in one group whose byte ranges share page 0. All three
+        // fit in two pages, so after the first miss the whole block should stay resident.
+        let p = super::super::ledger::PAGE_SIZE;
+        let specs = vec![
+            TensorSpec::from_byte_range(0..32, Some(0)),
+            TensorSpec::from_byte_range(32..p, Some(0)),
+            TensorSpec::from_byte_range(p..2 * p, Some(0)),
+        ];
+        let accesses: Vec<TensorId> = [0, 1, 2].repeat(5).into_iter().map(TensorId).collect();
+        let stats = simulate(Box::new(Lru::new()), &specs, &accesses, 2 * p);
+        assert_eq!((stats.misses, stats.evictions), (1, 0), "{stats:?}");
     }
 
     #[test]
