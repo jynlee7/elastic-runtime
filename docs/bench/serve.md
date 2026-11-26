@@ -2,7 +2,7 @@
 
 Stage 2 is done when the loader "loads a model file larger than the memory budget and serves tensors under that budget". This bench checks that predicate against the real 1.28 GB GGUF, using the bounds in section 6 of the [design](../design/stage2-loader.md).
 
-**Verdict: met. Stage 2 is ticked.** On a quieter run (no game open, load average about 2, though pressure stayed at warn with 9.5 GB of swap in use), after the hit-check fix (#19), the loader passed every criterion in 3 of 3 runs, and all three controls failed the bound each targets, as the design requires.
+**Verdict: met. Stage 2 is ticked.** What it does not prove, such as freed memory reaching another process, the hit path on the real file, and concurrency on the real file, is listed in #21 for stage 3. On a quieter run (no game open, load average about 2, though pressure stayed at warn with 9.5 GB of swap in use), after the hit-check fix (#19), the loader passed every criterion in 3 of 3 runs, and all three controls failed the bound each targets, as the design requires.
 
 | run | max `mincore` (≤ 386 MiB) | max charged (≤ 384) | GiB/s from SSD, timed through the touch (≥ 1.2) | major faults / pages | hashes | result |
 |---|---|---|---|---|---|---|
@@ -105,7 +105,7 @@ The SSD read path on a loaded machine sets the rate, and that path itself barely
 - **`elastic bench warm --warm pread --evict ms-invalidate`, run right after the predicate runs, gave 1.22–1.79 GiB/s** (3 trials) for `pread` plus touch over a whole 1 GiB file, with eviction at 108–110 ms per GiB. [`warm.md`](warm.md) measured 2.70 GiB/s and 69 ms per GiB on a quiet machine, and 110 ms per GiB under a 4 GiB memory hog. The machine was in the memory-hog regime for these runs.
 - **The arithmetic agrees with the measurement.** At `pread` 1.5 GiB/s, eviction 0.11 s per GiB, and touch 4 GiB/s, one GiB costs 0.67 + 0.11 + 0.25 = 1.03 s, which predicts 0.97 GiB/s. The quiet-machine figures from `warm.md` predict 1/(0.37 + 0.07 + 0.25) = 1.45 GiB/s, which would pass.
 
-The design's PR 1 row already says the 1.2 GiB/s floor applies to a machine without a hog, because page reclaim limits `pread` under one. The predicate needs a rerun on a quiet machine, with no game or game client running, pressure `normal`, and swap mostly empty, before the throughput result counts either way.
+The design's PR 1 row already says the 1.2 GiB/s floor applies to a machine without a hog, because page reclaim limits `pread` under one. At the time, the plan was a rerun on a quiet machine, with pressure `normal` and swap mostly empty. The passing rerun at the top of this file was quieter (no game, load average about 2) but still at warn pressure with 9.5 GB of swap, so it did not fully meet that condition. Stage 3 must measure throughput against the loaded state instead (#21).
 
 ## Controls
 
@@ -114,8 +114,8 @@ The design's rule is that a run is void unless the controls fail as required.
 | control | how it runs | required | result |
 |---|---|---|---|
 | no eviction | `--evict none`: the loader's budget is the file size, and the criteria still use 384 MiB | `mincore` peaks above 3 × 384 = 1152 MiB | **holds**, 1217.36 MiB at `normal` pressure ([`serve-evict-none.json`](serve-evict-none.json)) |
-| `MADV_DONTNEED` eviction | `--evict dontneed` | fails the `mincore` bound | **not run**. Needs a loader option. |
-| fault warming | `--warm fault` | fails the throughput and fault bounds | **not run**. Needs a loader option. |
+| `MADV_DONTNEED` eviction | `--evict dontneed` | fails the `mincore` bound | not run in these loaded runs; run after #19, and it holds (top of file) |
+| fault warming | `--warm fault` | fails the throughput and fault bounds | not run in these loaded runs; run after #19, and it holds (top of file) |
 
 The no-eviction control was written as `--evict none --budget 384`, not as `--budget <file size>`. With the budget set to the file size, the `mincore` bound would compare against the file size and pass. Keeping 384 MiB as the stated budget makes the comparison the one the design asks for.
 
