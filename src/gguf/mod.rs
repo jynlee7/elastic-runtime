@@ -274,7 +274,9 @@ pub fn parse_reader<R: Read + Seek>(mut r: R, file_len: u64) -> Result<ModelInde
         rel_offset: u64,
         len: u64,
     }
-    let mut raw = Vec::with_capacity(tensor_count as usize);
+    // Grow as records are read: the declared count is only checked against the whole file
+    // length, so reserving it up front would let a malformed header force a huge allocation.
+    let mut raw = Vec::new();
     for _ in 0..tensor_count {
         let name = rd.string(MAX_STRING)?;
         let n_dims = rd.u32()?;

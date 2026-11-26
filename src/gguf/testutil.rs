@@ -145,7 +145,7 @@ impl GgufBuilder {
         out.resize((data_start + data_end) as usize, 0);
         for (i, (e, o)) in self.entries.iter().zip(&placed).enumerate() {
             let start = (data_start + o) as usize;
-            out[start..start + e.len as usize].fill(i as u8 + 1);
+            out[start..start + e.len as usize].fill((i as u8).wrapping_add(1));
         }
         out
     }
@@ -177,14 +177,28 @@ pub struct TempFile(PathBuf);
 impl TempFile {
     pub fn with_bytes(bytes: &[u8]) -> io::Result<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!(
-            "elastic-gguf-{}-{}.gguf",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = std::env::temp_dir().join(name);
-        fs::write(&path, bytes)?;
-        Ok(Self(path))
+        // `create_new` refuses an existing name, including a symlink planted in a shared
+        // temp dir, so the write can never follow a link to someone else's file.
+        loop {
+            let name = format!(
+                "elastic-gguf-{}-{}.gguf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let path = std::env::temp_dir().join(name);
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    io::Write::write_all(&mut file, bytes)?;
+                    return Ok(Self(path));
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     pub fn path(&self) -> &Path {
