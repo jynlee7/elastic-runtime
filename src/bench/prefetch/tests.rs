@@ -64,6 +64,7 @@ fn a_seed_fixes_the_trace_and_a_new_seed_changes_it() {
 /// One forward pass found in a trace: the model it ran on and whether it read the head.
 #[derive(Debug, PartialEq)]
 struct Pass {
+    start: usize,
     model: usize,
     head: bool,
 }
@@ -90,6 +91,7 @@ fn passes(models: &[ModelTable; 3], trace: &Trace) -> Vec<Pass> {
     let mut out = vec![];
     let mut i = 0;
     while i < ids.len() {
+        let start = i;
         let k = ids[i].0;
         let blocks: Vec<&String> = models[k]
             .tensors()
@@ -126,7 +128,11 @@ fn passes(models: &[ModelTable; 3], trace: &Trace) -> Vec<Pass> {
             "a head is whole: {head_set:?}"
         );
         assert!(!head || ids[head_start].1 == "output_norm.weight");
-        out.push(Pass { model: k, head });
+        out.push(Pass {
+            start,
+            model: k,
+            head,
+        });
     }
     out
 }
@@ -137,7 +143,9 @@ fn every_sweep_has_the_shape_of_a_forward_pass() {
     for w in WORKLOADS {
         let trace = generate(&models, w, 7);
         let ps = passes(&models, &trace);
-        assert_eq!(ps.len() as u64, trace.sweeps);
+        assert_eq!(ps.len(), trace.sweep_starts.len());
+        let starts: Vec<_> = ps.iter().map(|p| p.start).collect();
+        assert_eq!(starts, trace.sweep_starts);
     }
 }
 
@@ -177,7 +185,7 @@ fn only_the_last_prompt_ubatch_reads_the_head() {
         let trace = Trace {
             specs: vec![],
             accesses: b.accesses,
-            sweeps: b.sweeps,
+            sweep_starts: b.sweep_starts,
             working_set: 0,
         };
         let ps = passes(&models, &trace);
@@ -194,4 +202,22 @@ fn the_chat_working_set_is_the_design_figure() {
     let models = fixtures();
     let mb = generate(&models, Workload::Chat, 7).working_set as f64 / 1e6;
     assert!((1100.0..1115.0).contains(&mb), "{mb} MB, design says 1107");
+}
+
+#[test]
+fn sweeps_from_counts_sweeps_starting_in_the_window() {
+    let trace = Trace {
+        specs: vec![],
+        accesses: vec![],
+        sweep_starts: vec![0, 3, 5, 9],
+        working_set: 0,
+    };
+    assert_eq!(trace.sweeps_from(0), 4);
+    assert_eq!(
+        trace.sweeps_from(3),
+        3,
+        "a sweep starting at the boundary counts"
+    );
+    assert_eq!(trace.sweeps_from(4), 2, "a straddling sweep does not");
+    assert_eq!(trace.sweeps_from(10), 0);
 }

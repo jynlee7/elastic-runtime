@@ -259,9 +259,17 @@ pub struct Trace {
     /// Every tensor of all three models, with page and group offsets so one ledger can hold them.
     pub specs: Vec<TensorSpec>,
     pub accesses: Vec<TensorId>,
-    pub sweeps: u64,
+    /// Index in `accesses` where each sweep begins, ascending.
+    pub sweep_starts: Vec<usize>,
     /// Bytes of the distinct tensors in `accesses`. Budgets are fractions of this.
     pub working_set: u64,
+}
+
+impl Trace {
+    /// Sweeps that start at or after access `from`. A sweep straddling `from` is not counted.
+    pub fn sweeps_from(&self, from: usize) -> u64 {
+        (self.sweep_starts.len() - self.sweep_starts.partition_point(|&s| s < from)) as u64
+    }
 }
 
 /// One model's sweep, as ids in the shared `specs`.
@@ -283,17 +291,17 @@ impl Sweeper {
 #[derive(Default)]
 pub(super) struct Builder {
     pub(super) accesses: Vec<TensorId>,
-    pub(super) sweeps: u64,
+    pub(super) sweep_starts: Vec<usize>,
 }
 
 impl Builder {
     /// One forward pass. Only a pass that produces logits reads the head.
     fn sweep(&mut self, m: &Sweeper, logits: bool) {
+        self.sweep_starts.push(self.accesses.len());
         self.accesses.extend(&m.body);
         if logits {
             self.accesses.extend(&m.head);
         }
-        self.sweeps += 1;
     }
 
     /// A prompt is one sweep per ubatch, and only the last one reads the head.
@@ -361,7 +369,7 @@ pub fn generate(models: &[ModelTable; 3], workload: Workload, seed: u64) -> Trac
     Trace {
         specs,
         accesses: b.accesses,
-        sweeps: b.sweeps,
+        sweep_starts: b.sweep_starts,
         working_set,
     }
 }
