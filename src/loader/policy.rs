@@ -79,12 +79,23 @@ impl ResidencyPolicy for Lru {
     }
 
     /// The cold rest of the group, in id order, cut off where the whole group would stop fitting
-    /// in the budget. Each is stamped as just used, so warming one sibling does not evict another.
+    /// in the budget. Siblings already resident or warming count against that room first, so
+    /// prefetching a cold sibling never evicts a hot one that fits. Each is stamped as just used,
+    /// so warming one sibling does not evict another.
     fn prefetch_after(&mut self, id: TensorId, view: &ResidencyView<'_>) -> Vec<TensorId> {
         if !self.block_prefetch {
             return Vec::new();
         }
-        let mut room = view.budget_pages().saturating_sub(view.pages(id));
+        let held: u64 = view
+            .group_members(id)
+            .iter()
+            .filter(|&&t| t != id && view.state(t) != TensorState::Cold)
+            .map(|&t| view.pages(t))
+            .sum();
+        let mut room = view
+            .budget_pages()
+            .saturating_sub(view.pages(id))
+            .saturating_sub(held);
         let mut siblings = Vec::new();
         for &t in view.group_members(id) {
             if t == id || view.state(t) != TensorState::Cold {
@@ -215,6 +226,26 @@ mod tests {
         assert!(
             block.hit_rate() > 0.6 && plain.hit_rate() == 0.0,
             "{block:?} vs {plain:?}"
+        );
+    }
+
+    #[test]
+    fn prefetch_does_not_evict_hot_siblings_that_fit() {
+        // Greptile on #13: four one-page tensors in one block, a three-page budget, and
+        // accesses alternating 0, 1. Both hot tensors fit, so after the first miss every
+        // access should hit and nothing should be evicted.
+        let specs = TensorSpec::packed((0..4).map(|_| (1, Some(0))));
+        let accesses: Vec<TensorId> = [0, 1].repeat(10).into_iter().map(TensorId).collect();
+        let stats = simulate(
+            Box::new(Lru::new()),
+            &specs,
+            &accesses,
+            3 * super::super::ledger::PAGE_SIZE,
+        );
+        assert_eq!(
+            (stats.misses, stats.hits, stats.evictions),
+            (1, 19, 0),
+            "{stats:?}"
         );
     }
 
