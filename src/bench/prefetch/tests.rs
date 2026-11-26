@@ -276,3 +276,85 @@ fn the_window_counts_the_sweeps_a_mixed_trace_was_built_with() {
         scores.lru.bytes_read as f64 / 1e6 / 18.0
     );
 }
+
+fn score_of(hit_rate: f64, bytes_read: u64) -> Score {
+    Score {
+        hit_rate,
+        bytes_read,
+    }
+}
+
+/// A row that passes every item: the predictor out-hits LRU and MRU and reads 10% less than
+/// LRU with block prefetch. Tests change one field at a time.
+fn passing_row(workload: Workload) -> Row {
+    Row {
+        workload,
+        seed: 0,
+        working_set: 0,
+        budget_pct: 50,
+        scores: Scores {
+            sweeps: 1,
+            lru: score_of(0.5, 20_000),
+            lru_block: score_of(0.7, 10_000),
+            mru: score_of(0.4, 20_000),
+            predictor: score_of(0.6, 9_000),
+            belady: score_of(0.8, 8_000),
+        },
+    }
+}
+
+#[test]
+fn a_row_that_beats_every_reference_fails_nothing() {
+    assert_eq!(passing_row(Workload::Qmd).failed(), vec![]);
+}
+
+#[test]
+fn item_1_fails_when_the_predictor_ties_or_trails_lru() {
+    for hit_rate in [0.5, 0.4] {
+        let mut row = passing_row(Workload::Chat);
+        row.scores.predictor.hit_rate = hit_rate;
+        assert_eq!(row.failed(), vec![Bar::HitRateOverLru]);
+    }
+}
+
+#[test]
+fn item_2_needs_ten_percent_fewer_bytes_than_lru_with_block() {
+    let mut row = passing_row(Workload::Chat);
+    row.scores.predictor.bytes_read = 9_001;
+    assert_eq!(row.failed(), vec![Bar::BytesUnderLruBlock]);
+    row.scores.predictor.bytes_read = 9_000;
+    assert_eq!(row.failed(), vec![]);
+}
+
+#[test]
+fn item_2_falls_back_to_belady_only_where_belady_misses_ten_percent() {
+    let mut row = passing_row(Workload::Chat);
+    // Belady reads 5% fewer than LRU + block, so the predictor may read 1% more than Belady.
+    row.scores.belady.bytes_read = 9_500;
+    row.scores.predictor.bytes_read = 9_594;
+    assert_eq!(row.failed(), vec![]);
+    row.scores.predictor.bytes_read = 9_597;
+    assert_eq!(row.failed(), vec![Bar::BytesUnderLruBlock]);
+    // Belady reads 10% fewer: the fallback is off, and 1% over Belady is not enough.
+    row.scores.belady.bytes_read = 8_950;
+    row.scores.predictor.bytes_read = 9_020;
+    assert_eq!(row.failed(), vec![Bar::BytesUnderLruBlock]);
+}
+
+#[test]
+fn item_3_fails_a_qmd_row_that_ties_or_trails_mru() {
+    for hit_rate in [0.6, 0.7] {
+        let mut row = passing_row(Workload::Qmd);
+        row.scores.mru.hit_rate = hit_rate;
+        assert_eq!(row.failed(), vec![Bar::HitRateOverMru]);
+    }
+}
+
+#[test]
+fn item_3_is_not_applied_off_qmd() {
+    for workload in [Workload::Chat, Workload::Rerank, Workload::EmbedHeavy] {
+        let mut row = passing_row(workload);
+        row.scores.mru.hit_rate = 0.9;
+        assert_eq!(row.failed(), vec![]);
+    }
+}
