@@ -129,7 +129,11 @@ impl TraceSink {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+    use std::thread;
+
     use super::*;
+    use crate::gguf::testutil::TempFile;
 
     #[test]
     fn records_round_trip_through_fixed_16_byte_encoding() {
@@ -157,7 +161,7 @@ mod tests {
 
     #[test]
     fn a_file_sink_writes_the_same_records_it_would_keep() {
-        let path = std::env::temp_dir().join(format!("elastic-trace-{}.bin", std::process::id()));
+        let file = TempFile::with_bytes(&[]).unwrap();
         let events = [
             TraceEvent {
                 at_ns: 7,
@@ -170,7 +174,7 @@ mod tests {
                 kind: TraceKind::Evict,
             },
         ];
-        let mut sink = TraceSink::to_file(&path).unwrap();
+        let mut sink = TraceSink::to_file(file.path()).unwrap();
         for e in events {
             sink.record(e);
         }
@@ -179,9 +183,41 @@ mod tests {
             sink.events().is_empty(),
             "a file sink keeps nothing in memory"
         );
-        let written = std::fs::read(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        let written = std::fs::read(file.path()).unwrap();
         assert_eq!(TraceSink::decode(&written).unwrap(), events);
+    }
+
+    #[test]
+    fn file_sinks_open_at_once_write_to_separate_files() {
+        // Tests run in parallel in one process, so a path may not depend on the process alone.
+        let barrier = Barrier::new(4);
+        thread::scope(|scope| {
+            for t in 0..4 {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let file = TempFile::with_bytes(&[]).unwrap();
+                    let mut sink = TraceSink::to_file(file.path()).unwrap();
+                    barrier.wait();
+                    let events: Vec<_> = (0..50)
+                        .map(|at_ns| TraceEvent {
+                            at_ns,
+                            tensor: TensorId(t),
+                            kind: TraceKind::Hit,
+                        })
+                        .collect();
+                    for e in &events {
+                        sink.record(*e);
+                    }
+                    sink.flush().unwrap();
+                    barrier.wait();
+                    let written = TraceSink::decode(&std::fs::read(file.path()).unwrap()).unwrap();
+                    assert!(
+                        written == events,
+                        "sink {t} read back records it did not write"
+                    );
+                });
+            }
+        });
     }
 
     #[test]

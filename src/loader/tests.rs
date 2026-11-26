@@ -417,16 +417,15 @@ fn a_failed_rewarm_does_not_leave_later_gets_waiting_on_it() {
 fn the_trace_goes_to_a_file_as_fixed_records() {
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
-    let path = std::env::temp_dir().join(format!("elastic-trace-{}.bin", std::process::id()));
-    loader.record(TraceSink::to_file(&path).unwrap());
+    let file = TempFile::with_bytes(&[]).unwrap();
+    loader.record(TraceSink::to_file(file.path()).unwrap());
     let ids = fx.ids();
     for &id in &ids[..5] {
         drop(loader.get(id).unwrap());
     }
     drop(loader.get(ids[0]).unwrap());
     loader.take_trace().unwrap().flush().unwrap();
-    let events = TraceSink::decode(&std::fs::read(&path).unwrap()).unwrap();
-    std::fs::remove_file(&path).unwrap();
+    let events = TraceSink::decode(&std::fs::read(file.path()).unwrap()).unwrap();
     let count = |k| events.iter().filter(|e| e.kind == k).count();
     assert_eq!((count(TraceKind::Miss), count(TraceKind::Hit)), (5, 1));
     assert!(events.windows(2).all(|w| w[0].at_ns <= w[1].at_ns));
