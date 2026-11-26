@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 use super::policy::Lru;
 use super::trace::{TraceKind, TraceSink};
 use super::*;
+use crate::bench::release::Faults;
 use crate::gguf::testutil::{GgufBuilder, TempFile};
 use crate::gguf::{GgmlType, parse_reader};
+use crate::stats::{PressureLevel, SystemMemory};
 
 const MIB: u64 = 1 << 20;
 const BUDGET: u64 = 16 * MIB;
@@ -108,6 +110,14 @@ impl Fixture {
 
 fn resident(loader: &Loader) -> u64 {
     loader.resident_bytes().unwrap().0
+}
+
+/// The process's fault counters are shared by every test thread. Tests that count faults take
+/// this, so they do not count each other's.
+static FAULT_COUNTING: Mutex<()> = Mutex::new(());
+
+fn pressure_is_normal() -> bool {
+    SystemMemory::read().is_ok_and(|memory| memory.pressure == PressureLevel::Normal)
 }
 
 /// Runs `work` and fails if it takes longer than `limit`, which is what a deadlock looks like.
@@ -344,6 +354,41 @@ fn audit_finds_pages_the_kernel_took_and_the_next_get_reads_them_back() {
         loader.audit().unwrap().stolen.0,
         0,
         "the get read them back with pread"
+    );
+}
+
+#[test]
+fn a_hit_reads_back_pages_the_kernel_took_with_pread_without_an_audit() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let id = fx.index.by_name("blk.3.attn_q.weight").unwrap();
+    drop(loader.get(id).unwrap());
+    // The kernel takes the first MiB of the tensor. No audit runs, so the get itself must notice.
+    let first = (fx.index.get(id).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    loader.map.invalidate(first..first + MIB as usize).unwrap();
+
+    let _alone = FAULT_COUNTING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let calm = pressure_is_normal();
+    let before = Faults::now();
+    let guard = loader.get(id).unwrap();
+    // Probe before reading any bytes: a read through the mapping would fault the pages in.
+    let stolen = loader.audit().unwrap().stolen.0;
+    assert_eq!(&guard[..], fx.expected(id));
+    let faults = Faults::now().since(before);
+
+    if calm && pressure_is_normal() {
+        assert_eq!(faults.major, 0, "the guard's reads faulted from disk");
+    } else {
+        eprintln!(
+            "pressure was not normal: {} major faults not asserted",
+            faults.major
+        );
+    }
+    assert_eq!(
+        stolen, 0,
+        "the get returned a guard over {stolen} bytes that are out of RAM"
     );
 }
 
