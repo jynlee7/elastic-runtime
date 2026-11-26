@@ -4,7 +4,7 @@
 
 use std::{
     fs,
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -43,14 +43,65 @@ fn exited(child: &mut Child) -> Option<std::process::ExitStatus> {
     child.try_wait().unwrap()
 }
 
-#[test]
-fn a_game_shrinks_the_runtime_and_its_quit_grows_it_back() {
-    // Sixteen 4 MiB tensors.
+/// Sixteen 4 MiB tensors. None starts on a page boundary.
+fn model() -> TempFile {
     let mut model = GgufBuilder::new();
     for i in 0..16 {
         model = model.tensor(&format!("blk.{i}.w"), GgmlType::F32, &[1024, 1024]);
     }
-    let model = TempFile::with_bytes(&model.build()).unwrap();
+    TempFile::with_bytes(&model.build()).unwrap()
+}
+
+/// Runs `elastic run` on `model` with `args`, which must make it exit at once, and returns its
+/// exit code and stderr.
+fn run_with(model: &TempFile, args: &[&str]) -> (Option<i32>, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_elastic"))
+        .args(["run", "--model"])
+        .arg(model.path())
+        .args(args)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while exited(&mut child).is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("{args:?} did not exit");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_floor_must_hold_the_pages_of_the_largest_tensor() {
+    let model = model();
+    // 4 MiB is the largest tensor's length, but unaligned it touches a page more.
+    let (code, stderr) = run_with(&model, &["--budget", "64", "--floor", "4"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("--floor is below"), "{stderr}");
+}
+
+#[test]
+fn a_grace_that_is_not_a_duration_is_a_usage_error() {
+    let model = model();
+    for flag in ["--grace", "--pressure-grace"] {
+        for value in ["NaN", "inf", "-1"] {
+            let arg = format!("{flag}={value}");
+            let (code, stderr) = run_with(&model, &["--budget", "64", &arg]);
+            assert_eq!(code, Some(2), "{arg}: {stderr}");
+            assert!(!stderr.contains("panicked"), "{arg}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn a_game_shrinks_the_runtime_and_its_quit_grows_it_back() {
+    let model = model();
     let dir = TempFile::with_bytes(b"").unwrap();
     let script = dir.path().with_extension("script");
     let events = dir.path().with_extension("events");

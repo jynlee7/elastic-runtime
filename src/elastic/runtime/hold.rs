@@ -5,7 +5,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-        mpsc::Receiver,
+        mpsc::{Receiver, Sender},
     },
     thread,
     time::Duration,
@@ -14,7 +14,7 @@ use std::{
 use super::events::HoldStats;
 use crate::{
     gguf::TensorId,
-    loader::{LoadError, Loader},
+    loader::{LoadError, Loader, hot_set},
     stats::Bytes,
 };
 
@@ -29,15 +29,29 @@ const PINNED_BACKOFF: Duration = Duration::from_millis(10);
 #[derive(Default)]
 pub struct Warmer {
     pub generation: AtomicU64,
-    pub warming: AtomicBool,
+    /// Warm jobs the control thread has sent and the warmer has not finished.
+    pending: AtomicU64,
 }
 
 impl Warmer {
+    /// Whether a warm job is queued or running.
+    pub fn warming(&self) -> bool {
+        self.pending.load(Relaxed) > 0
+    }
+
+    /// Sends a warm job for the current generation. The job counts as warming from here, before
+    /// the warmer thread picks it up, so a state published after this call says so.
+    pub fn request(&self, warm: &Sender<u64>) {
+        self.pending.fetch_add(1, Relaxed);
+        if warm.send(self.generation.load(Relaxed)).is_err() {
+            self.pending.fetch_sub(1, Relaxed);
+        }
+    }
+
     /// Prefetches tensors in file order for each generation received, until the ledger is full or
     /// the generation changes. Returns when the sender is dropped.
     pub fn run(&self, loader: &Loader, requests: &Receiver<u64>) {
         while let Ok(generation) = requests.recv() {
-            self.warming.store(true, Relaxed);
             for (id, _) in loader.index().iter() {
                 let usage = loader.usage();
                 if self.generation.load(Relaxed) != generation || usage.charged >= usage.budget {
@@ -46,7 +60,7 @@ impl Warmer {
                 // A failed read leaves the tensor cold. The hold client's `get` reports it.
                 let _ = loader.prefetch(id);
             }
-            self.warming.store(false, Relaxed);
+            self.pending.fetch_sub(1, Relaxed);
         }
     }
 }
@@ -76,22 +90,17 @@ impl HoldCounters {
         }
     }
 
-    /// Each pass reads, in file order, the tensors that fit the budget as it is now, and checks
-    /// their bytes against the hash taken when it first read them. The hot set follows the budget,
-    /// so it fits the floor after a shrink and does not fight the game for memory.
+    /// Each pass reads the [`hot_set`] of the budget as it is now, and checks each tensor's bytes
+    /// against the hash taken when it first read them. The hot set follows the budget, so it fits
+    /// the floor after a shrink and does not fight the game for memory.
     pub fn run(&self, loader: &Loader, quit: &AtomicBool) {
         let mut reference: HashMap<TensorId, u64> = HashMap::new();
         while !quit.load(Relaxed) {
             let budget = loader.usage().budget;
-            let mut used = 0;
-            for (id, info) in loader.index().iter() {
+            for id in hot_set(loader.index().iter(), budget) {
                 if quit.load(Relaxed) {
                     break;
                 }
-                if used + info.len.0 > budget {
-                    continue;
-                }
-                used += info.len.0;
                 let hit = loader.is_resident(id);
                 let guard = match loader.get(id) {
                     Ok(guard) => guard,
@@ -113,7 +122,7 @@ impl HoldCounters {
                     self.hits.fetch_add(1, Relaxed);
                 } else {
                     self.misses.fetch_add(1, Relaxed);
-                    self.reread.fetch_add(info.len.0, Relaxed);
+                    self.reread.fetch_add(loader.index().get(id).len.0, Relaxed);
                 }
                 let mut hasher = DefaultHasher::new();
                 guard.hash(&mut hasher);

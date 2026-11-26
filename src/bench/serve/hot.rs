@@ -30,7 +30,7 @@ use std::{
 
 use serde::Serialize;
 
-use super::{Evict, RESIDENT_SLACK, Warm, hash, load_err, mib, pages_of, reference};
+use super::{Evict, RESIDENT_SLACK, Warm, hash, load_err, mib, reference};
 use crate::bench::release::{Stat, nanos};
 use crate::bench::sys::Faults;
 use crate::gguf::{TensorId, TensorInfo};
@@ -39,6 +39,7 @@ use crate::loader::{
     ledger::PAGE_SIZE,
     policy::Lru,
     sys::FileMap,
+    tensor_pages,
     trace::{TraceKind, TraceSink},
 };
 use crate::stats::{Bytes, PressureLevel, SystemMemory};
@@ -56,18 +57,9 @@ pub struct Config {
     pub warm: Warm,
 }
 
-/// The tensors of `tensors` (in file order) that fit `budget`, first-fit.
+/// The indices into `tensors` (in file order) that fit `budget`, first-fit.
 pub fn hot_set(tensors: &[(TensorId, TensorInfo)], budget: u64) -> Vec<usize> {
-    let mut left = budget;
-    let mut set = Vec::new();
-    for (i, (_, t)) in tensors.iter().enumerate() {
-        let need = pages_of(t) * PAGE_SIZE;
-        if need <= left {
-            left -= need;
-            set.push(i);
-        }
-    }
-    set
+    loader::hot_set(tensors.iter().enumerate().map(|(i, (_, t))| (i, t)), budget)
 }
 
 /// `get` errors by kind. A racing resize may cause `Pinned`, and `TooLarge` at a shrunk budget.
@@ -412,13 +404,13 @@ pub fn run_hot(
             let get = nanos(got - start);
             pass.get_ns += get;
             pass.touch_ns += touch;
-            pass.pages_touched += pages_of(t);
+            pass.pages_touched += tensor_pages(t);
             pass.gets += 1;
             if digest != model.expected[i] {
                 pass.mismatches += 1;
             }
             if loader.reread() == reread {
-                gets.push((i, pages_of(t), get, touch));
+                gets.push((i, tensor_pages(t), get, touch));
             }
         }
         (pass.hits, pass.misses) = hits_and_misses(&loader);
@@ -444,7 +436,7 @@ pub fn run_hot(
             us_per_page: ns as f64 / 1e3 / pages as f64,
             touch_us_per_page: touch as f64 / 1e3 / pages as f64,
             largest: model.tensors[largest].1.name.clone(),
-            largest_pages: pages_of(&model.tensors[largest].1),
+            largest_pages: tensor_pages(&model.tensors[largest].1),
             largest_us: Stat::of(
                 clean
                     .iter()
@@ -573,7 +565,7 @@ fn client(
             let _open = gate.read().unwrap_or_else(PoisonError::into_inner);
             // The budget may have shrunk since the pass began. A tensor larger than it is
             // `TooLarge` by design, so skip it rather than ask.
-            if pages_of(t) * PAGE_SIZE > loader.usage().budget {
+            if tensor_pages(t) * PAGE_SIZE > loader.usage().budget {
                 continue;
             }
             match loader.get(*id) {

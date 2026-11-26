@@ -7,13 +7,13 @@ use elastic::{
         script, signal,
     },
     launches::{self, GameRules},
-    loader::{Budget, Loader, ledger::PAGE_SIZE, policy::Lru},
+    loader::{Budget, Loader, ledger::PAGE_SIZE, policy::Lru, tensor_pages},
     pressure,
     stats::Bytes,
 };
 
 const MIB: u64 = 1 << 20;
-/// The floor when `--floor` is not given, if the largest tensor is smaller.
+/// The floor when `--floor` is not given, if the largest tensor's pages take less.
 const MIN_FLOOR: Bytes = Bytes(256 * MIB);
 const SHRINK_DEADLINE: Duration = Duration::from_secs(1);
 
@@ -26,15 +26,16 @@ pub struct Args {
     /// The budget with no game running.
     #[arg(long, value_name = "MiB")]
     budget: u64,
-    /// The budget while a game runs. Default: the larger of the largest tensor and 256 MiB.
+    /// The budget while a game runs. At least the pages of the largest tensor. Default: the larger
+    /// of those and 256 MiB.
     #[arg(long, value_name = "MiB")]
     floor: Option<u64>,
     /// Seconds with no game running before the budget grows back.
-    #[arg(long, value_name = "s", default_value_t = 10.0)]
-    grace: f64,
+    #[arg(long, value_name = "s", default_value = "10", value_parser = seconds)]
+    grace: Duration,
     /// The same after critical memory pressure.
-    #[arg(long, value_name = "s", default_value_t = 60.0)]
-    pressure_grace: f64,
+    #[arg(long, value_name = "s", default_value = "60", value_parser = seconds)]
+    pressure_grace: Duration,
     /// A bundle id to treat as a game, besides the apps in the game category.
     #[arg(long, value_name = "bundle-id")]
     game: Vec<String>,
@@ -52,20 +53,22 @@ pub struct Args {
     script: Option<PathBuf>,
 }
 
+/// A duration in seconds, finite and not negative.
+fn seconds(text: &str) -> Result<Duration, String> {
+    let secs: f64 = text.parse().map_err(|e| format!("{e}"))?;
+    Duration::try_from_secs_f64(secs).map_err(|_| format!("{text} is not a duration in seconds"))
+}
+
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let full = Bytes(args.budget * MIB);
     let loader = Loader::open(&args.model, Budget(full), Box::new(Lru::new()))?;
-    let floor = match args.floor {
-        Some(mib) => Bytes(mib * MIB),
-        None => {
-            let largest = loader.index().iter().map(|(_, t)| t.len.0).max();
-            let page_aligned = largest.unwrap_or(0).next_multiple_of(PAGE_SIZE);
-            Bytes(page_aligned).max(MIN_FLOOR)
-        }
-    };
-    let largest = loader.index().iter().map(|(_, t)| t.len).max();
-    if largest.is_some_and(|len| floor < len) {
-        return Err(format!("--floor is below the largest tensor, {largest:?}").into());
+    // The ledger charges the pages a tensor touches, so an unaligned tensor can need a page more
+    // than its length.
+    let largest = loader.index().iter().map(|(_, t)| tensor_pages(t)).max();
+    let largest = Bytes(largest.unwrap_or(0) * PAGE_SIZE);
+    let floor = args.floor.map_or(largest.max(MIN_FLOOR), |mib| Bytes(mib * MIB));
+    if floor < largest {
+        return Err(format!("--floor is below the pages of the largest tensor, {largest:?}").into());
     }
     if floor > full {
         return Err("--floor exceeds --budget".into());
@@ -74,14 +77,14 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         config: Config {
             full,
             floor,
-            grace: Duration::from_secs_f64(args.grace),
-            pressure_grace: Duration::from_secs_f64(args.pressure_grace),
+            grace: args.grace,
+            pressure_grace: args.pressure_grace,
             shrink_deadline: SHRINK_DEADLINE,
         },
         hold: args.hold,
         paused: args.paused,
     };
-    let mut log = EventLog::create(args.events.as_deref())?;
+    let mut log = EventLog::create(args.events.as_deref(), &args.model)?;
     let stop = signal::terminated()?;
 
     let (tx, inputs) = mpsc::channel();

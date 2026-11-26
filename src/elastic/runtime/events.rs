@@ -1,8 +1,9 @@
 //! What the runtime writes: the state the stage 5 menu shows, and the `--events` file.
 
 use std::{
-    fs::File,
+    fs::{self, File, OpenOptions},
     io::{self, Write},
+    os::unix::fs::MetadataExt,
     path::Path,
     time::SystemTime,
 };
@@ -91,8 +92,26 @@ pub enum EventLine<'a> {
 pub struct EventLog(Option<File>);
 
 impl EventLog {
-    pub fn create(path: Option<&Path>) -> io::Result<Self> {
-        Ok(Self(path.map(File::create).transpose()?))
+    /// Creates or truncates `path`. Fails without changing anything when `path` is `model` under
+    /// any name, a symlink or a hard link included, since truncating it would cut the mapped model.
+    pub fn create(path: Option<&Path>, model: &Path) -> io::Result<Self> {
+        let Some(path) = path else {
+            return Ok(Self(None));
+        };
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        let (events, model) = (file.metadata()?, fs::metadata(model)?);
+        if (events.dev(), events.ino()) == (model.dev(), model.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("--events {} is the model file", path.display()),
+            ));
+        }
+        file.set_len(0)?;
+        Ok(Self(Some(file)))
     }
 
     /// One `write` per line, so a reader never sees half of one.

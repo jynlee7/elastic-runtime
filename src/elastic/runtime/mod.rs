@@ -6,6 +6,8 @@
 
 mod events;
 mod hold;
+#[cfg(test)]
+mod tests;
 
 use std::{
     io,
@@ -46,7 +48,8 @@ pub struct Options {
     pub paused: bool,
 }
 
-/// Runs until `stop` is set or `inputs` disconnects, then writes the final state and hold lines.
+/// Runs until `stop` is set or `inputs` disconnects, stops the hold client and the warmer, then
+/// writes the final state and hold lines.
 /// The loader must already be open with budget `options.config.full`.
 pub fn run(
     loader: &Loader,
@@ -59,7 +62,7 @@ pub fn run(
     let quit = &AtomicBool::new(false);
     let (warm, requests) = mpsc::channel();
     thread::scope(|scope| {
-        scope.spawn(move || warmer.run(loader, &requests));
+        let warming = scope.spawn(move || warmer.run(loader, &requests));
         let hold = options
             .hold
             .then(|| scope.spawn(move || counters.run(loader, quit)));
@@ -69,7 +72,7 @@ pub fn run(
             log,
             warmer,
             counters,
-            warm,
+            warm: Some(warm),
             controller: Controller::new(options.config),
             seq: 0,
             last_resize: None,
@@ -82,7 +85,8 @@ pub fn run(
             // The final counters are read only after the client's last increment.
             hold.join().expect("hold client panicked");
         }
-        // Dropping the control thread's sender ends the warmer.
+        control.stop_warmer();
+        warming.join().expect("warmer panicked");
         result.and_then(|()| control.finish())
     })
 }
@@ -93,7 +97,8 @@ struct Control<'a> {
     log: &'a mut EventLog,
     warmer: &'a Warmer,
     counters: &'a HoldCounters,
-    warm: mpsc::Sender<u64>,
+    /// `None` once the warmer is told to stop.
+    warm: Option<mpsc::Sender<u64>>,
     controller: Controller,
     seq: u64,
     last_resize: Option<ResizeRecord>,
@@ -104,7 +109,7 @@ struct Control<'a> {
 
 impl Control<'_> {
     fn run(&mut self, inputs: &Receiver<Msg>, stop: &AtomicBool) -> io::Result<()> {
-        let _ = self.warm.send(0);
+        self.request_warm();
         let mut wake = None;
         if self.options.paused {
             wake = self.step(Instant::now(), Input::Pause(true))?;
@@ -131,9 +136,22 @@ impl Control<'_> {
         Ok(())
     }
 
-    /// Writes the final state, then the final hold line.
+    /// Ends a warm pass at its next tensor and drops the sender, so the warmer returns.
+    fn stop_warmer(&mut self) {
+        self.warmer.generation.fetch_add(1, Relaxed);
+        self.warm = None;
+    }
+
+    fn request_warm(&self) {
+        if let Some(warm) = &self.warm {
+            self.warmer.request(warm);
+        }
+    }
+
+    /// Writes the final state even if unchanged, then the final hold line. Call it after the
+    /// warmer and the hold client have stopped, so neither changes what it reports.
     fn finish(&mut self) -> io::Result<()> {
-        self.refresh_state()?;
+        self.write_state(true)?;
         if self.options.hold {
             self.log.write(&EventLine::Hold(self.counters.snapshot()))?;
         }
@@ -176,7 +194,7 @@ impl Control<'_> {
                 still_pinned: resize.still_pinned,
             });
             if target.budget > from {
-                let _ = self.warm.send(self.warmer.generation.load(Relaxed));
+                self.request_warm();
             }
             self.refresh()?;
         }
@@ -185,7 +203,7 @@ impl Control<'_> {
 
     /// Rebuilds the state and the hold counters, and writes each that changed.
     fn refresh(&mut self) -> io::Result<()> {
-        self.refresh_state()?;
+        self.write_state(false)?;
         let hold = self.counters.snapshot();
         if self.options.hold && hold != self.hold {
             self.log.write(&EventLine::Hold(hold))?;
@@ -194,7 +212,8 @@ impl Control<'_> {
         Ok(())
     }
 
-    fn refresh_state(&mut self) -> io::Result<()> {
+    /// Writes the state if it changed since the last one written, or always with `force`.
+    fn write_state(&mut self, force: bool) -> io::Result<()> {
         let usage = self.loader.usage();
         let config = &self.options.config;
         let mut state = RuntimeState {
@@ -215,9 +234,9 @@ impl Control<'_> {
                 .map(|app| app.name.clone())
                 .collect(),
             last_resize: self.last_resize.clone(),
-            warming: self.warmer.warming.load(Relaxed),
+            warming: self.warmer.warming(),
         };
-        if self.state.as_ref().is_none_or(|last| state.differs(last)) {
+        if force || self.state.as_ref().is_none_or(|last| state.differs(last)) {
             self.seq += 1;
             state.seq = self.seq;
             self.log.write(&EventLine::State(&state))?;
