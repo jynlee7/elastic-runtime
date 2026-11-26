@@ -21,8 +21,10 @@
 //! - In-core bytes never exceed what the ledger charged when the first pending invalidation was
 //!   handed out. Nothing charges more until they finish, and each pending page left the charge
 //!   as it entered the pending set. The budget therefore holds at every instant, not only once
-//!   the `msync` calls return. A shrink is the one exception: it lowers the budget first and RAM
-//!   follows within the `msync`, which [`Resize::met_deadline`] reports.
+//!   the `msync` calls return. A shrink is the one exception: it lowers the budget first, and RAM
+//!   follows once every invalidation in flight has finished, its own and other threads'.
+//!   [`Loader::set_budget`] waits for that, so [`Resize::met_deadline`] is true only when the
+//!   pages it evicted, and the pages a concurrent `get` evicted, are out of RAM.
 //!
 //! What this buys over invalidating under the lock: hits, unpins, [`Loader::usage`] and the
 //! snapshot half of [`Loader::audit`] never wait behind an `msync` (69–110 ms per GiB measured, so
@@ -166,7 +168,8 @@ pub struct Resize {
     /// How far `charged_after` still exceeds the new budget: pinned and warming bytes, each
     /// evicted when its guard drops or its read finishes.
     pub still_pinned: Bytes,
-    /// Whether the invalidations finished by the deadline.
+    /// Whether every invalidation in flight finished by the deadline, this call's and other
+    /// threads'. Only then are the evicted pages out of RAM.
     pub met_deadline: bool,
     /// From the call to the last invalidation returning.
     pub took: Duration,
@@ -280,6 +283,10 @@ impl Loader {
 
     /// Sets the budget. Shrinking evicts unpinned tensors by policy and invalidates their pages
     /// before returning. Pinned and warming tensors stay and are evicted as they unpin or finish.
+    ///
+    /// Returns once no invalidation is in flight, so evictions begun by `get`s on other threads
+    /// are finished too, or at the deadline with `met_deadline` false. Invalidations that keep
+    /// starting can hold it until the deadline.
     pub fn set_budget(&self, budget: Budget, deadline: Instant) -> Result<Resize, LoadError> {
         let started = Instant::now();
         let (resize, invalidation) = {
@@ -291,10 +298,11 @@ impl Loader {
         if let Some(invalidation) = invalidation {
             invalidation.run()?;
         }
+        let met_deadline = self.wait_for_invalidations(deadline);
         Ok(Resize {
             charged_after: Bytes(resize.charged_after),
             still_pinned: Bytes(resize.still_pinned),
-            met_deadline: Instant::now() <= deadline,
+            met_deadline,
             took: started.elapsed(),
         })
     }
@@ -402,6 +410,23 @@ impl Loader {
         self.changed
             .wait(st)
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Blocks until no invalidation is in flight or `deadline` passes. Returns whether none was
+    /// in flight by the deadline.
+    fn wait_for_invalidations(&self, deadline: Instant) -> bool {
+        let mut st = self.lock();
+        while st.invalidating > 0 {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            st = self
+                .changed
+                .wait_timeout(st, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        Instant::now() <= deadline
     }
 
     /// The ledger's clock. Read under the lock, so trace times rise in lock order.
