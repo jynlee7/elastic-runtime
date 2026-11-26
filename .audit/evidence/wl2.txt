@@ -1,0 +1,2 @@
+{"at":1795644203.376062,"pid":20722,"bundle_id":"com.apple.Chess","name":"Chess","path":"/System/Applications/Chess.app","category":"public.app-category.board-games","is_game":true}
+{"at":1795644205.148016,"pid":20739,"bundle_id":"com.apple.Chess","name":"Chess","path":"/System/Applications/Chess.app","category":"public.app-category.board-games","is_game":true}
