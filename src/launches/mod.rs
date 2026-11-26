@@ -32,4 +32,5 @@ mod sys;
 mod watcher;
 
 pub use bundle::{AppCategory, BundleInfo, enclosing_app};
+pub(crate) use watcher::unix_seconds;
 pub use watcher::{App, AppEvent, AppsChanged, GameRules, Watcher, watch};

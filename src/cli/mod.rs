@@ -30,4 +30,5 @@ subcommands! {
     Stats => stats,
     Monitor => monitor,
     WatchLaunches => watch_launches,
+    Run => run,
 }

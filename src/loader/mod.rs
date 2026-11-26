@@ -372,6 +372,11 @@ impl Loader {
         })
     }
 
+    /// Whether the tensor is resident, so a `get` of it needs no read. No syscalls.
+    pub fn is_resident(&self, id: TensorId) -> bool {
+        matches!(self.lock().ledger.state(id), TensorState::Resident { .. })
+    }
+
     /// The ledger's numbers. No syscalls.
     pub fn usage(&self) -> Usage {
         self.lock().ledger.usage()

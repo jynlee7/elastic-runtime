@@ -143,6 +143,14 @@ impl Controller {
         &self.games
     }
 
+    pub fn paused(&self) -> bool {
+        self.phase == Phase::Paused
+    }
+
+    pub fn pressure(&self) -> PressureLevel {
+        self.pressure
+    }
+
     fn budget(&self) -> Bytes {
         match self.phase {
             Phase::Full | Phase::Paused => self.cfg.full,
