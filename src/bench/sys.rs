@@ -1,5 +1,5 @@
 //! The only module in `bench` with `unsafe`. It owns mapped regions and wraps the kernel calls
-//! that map, advise, purge and unmap them.
+//! that map, advise, invalidate, purge and unmap them.
 
 use std::{
     fs::File,
@@ -73,6 +73,16 @@ impl Mapping {
     pub fn advise(&self, advice: i32) -> io::Result<()> {
         // SAFETY: the range is exactly this mapping.
         if unsafe { libc::madvise(self.addr.as_ptr().cast(), self.len, advice) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// `msync(MS_INVALIDATE)` over the whole mapping.
+    pub fn invalidate(&self) -> io::Result<()> {
+        // SAFETY: the range is exactly this mapping.
+        if unsafe { libc::msync(self.addr.as_ptr().cast(), self.len, libc::MS_INVALIDATE) } == 0 {
             Ok(())
         } else {
             Err(io::Error::last_os_error())
@@ -227,6 +237,21 @@ impl Deref for FileMap {
 pub fn set_nocache(file: &File) -> io::Result<()> {
     // SAFETY: plain fcntl on a valid descriptor.
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) } == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Asks the kernel to read `len` bytes at `offset` into the buffer cache (`F_RDADVISE`). It
+/// returns before the read completes.
+pub fn read_advise(file: &File, offset: u64, len: usize) -> io::Result<()> {
+    let mut advice = libc::radvisory {
+        ra_offset: i64::try_from(offset).map_err(io::Error::other)?,
+        ra_count: i32::try_from(len).map_err(io::Error::other)?,
+    };
+    // SAFETY: fcntl reads the radvisory it is given; the descriptor is valid.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_RDADVISE, &mut advice) } == -1 {
         Err(io::Error::last_os_error())
     } else {
         Ok(())

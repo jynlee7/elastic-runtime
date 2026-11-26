@@ -23,8 +23,8 @@ pub const SETTLE: [Duration; 2] = [Duration::from_millis(100), Duration::from_mi
 
 const WORD: usize = size_of::<u64>();
 /// I/O size for writing and reading the weights-like file.
-const CHUNK: usize = 8 << 20;
-const MIB: f64 = (1u64 << 20) as f64;
+pub(super) const CHUNK: usize = 8 << 20;
+pub(super) const MIB: f64 = (1u64 << 20) as f64;
 
 /// One way of giving a region back to the system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
@@ -201,22 +201,22 @@ fn bytes_delta_mib(a: Bytes, b: Bytes) -> f64 {
     (i128::from(a.0) - i128::from(b.0)) as f64 / MIB
 }
 
-fn gib_per_s(size: Bytes, ns: u64) -> f64 {
+pub(super) fn gib_per_s(size: Bytes, ns: u64) -> f64 {
     (size.0 as f64 / (1u64 << 30) as f64) / (ns.max(1) as f64 / 1e9)
 }
 
-fn nanos(d: Duration) -> u64 {
+pub(super) fn nanos(d: Duration) -> u64 {
     u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
 
-fn timed<T>(f: impl FnOnce() -> T) -> (u64, T) {
+pub(super) fn timed<T>(f: impl FnOnce() -> T) -> (u64, T) {
     let start = Instant::now();
     let out = f();
     (nanos(start.elapsed()), out)
 }
 
 /// A timed pass over the pages, with the page faults it took.
-fn pass<T>(f: impl FnOnce() -> T) -> (u64, Faults, T) {
+pub(super) fn pass<T>(f: impl FnOnce() -> T) -> (u64, Faults, T) {
     let before = Faults::now();
     let (ns, out) = timed(f);
     (ns, Faults::now().since(before), out)
@@ -421,7 +421,7 @@ pub fn run(config: &Config, mut on_trial: impl FnMut(&Trial)) -> io::Result<Repo
 ///
 /// Returns what `call` kept, the call's duration in ns, the snapshot just after it, and the
 /// settled snapshots.
-fn release<T, S>(
+pub(super) fn release<T, S>(
     call: impl FnOnce() -> io::Result<T>,
     mut snapshot: impl FnMut() -> io::Result<S>,
 ) -> io::Result<(T, u64, S, [S; 2])> {
@@ -442,7 +442,7 @@ fn words_per_page(page_size: Bytes) -> usize {
 }
 
 /// Reads the first word of every page and counts those that match `seed`'s data.
-fn check_pages(map: &Mapping, page_size: Bytes, seed: u64) -> u64 {
+pub(super) fn check_pages(map: &Mapping, page_size: Bytes, seed: u64) -> u64 {
     let step = words_per_page(page_size);
     (0..map.len() / WORD)
         .step_by(step)
@@ -554,7 +554,7 @@ fn anon_trial(
 
 /// Writes `len` bytes of `seed`'s data with the buffer cache turned off, so the file's pages
 /// start out on SSD only.
-fn write_weights(file: &mut File, len: usize, seed: u64) -> io::Result<()> {
+pub(super) fn write_weights(file: &mut File, len: usize, seed: u64) -> io::Result<()> {
     sys::set_nocache(file)?;
     let mut chunk = Vec::with_capacity(CHUNK);
     for start in (0..len).step_by(CHUNK) {
@@ -605,23 +605,26 @@ fn file_trial(
 /// A file the bench wrote. A successful trial removes it with [`TempFile::remove`], which
 /// reports a failed removal; on any error path, dropping it removes the file best-effort so a
 /// failed write or trial leaves nothing on disk behind the original error.
-struct TempFile(Option<PathBuf>);
+pub(super) struct TempFile(Option<PathBuf>);
 
 impl TempFile {
     /// Creates `path` and fills it with `write`, removing it again if `write` fails.
-    fn create(path: PathBuf, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<Self> {
+    pub(super) fn create(
+        path: PathBuf,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let mut file = File::create(&path)?;
         let temp = Self(Some(path));
         write(&mut file)?;
         Ok(temp)
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.0.as_deref().expect("not yet removed")
     }
 
     /// Removes the file, returning the error if it can't be removed.
-    fn remove(mut self) -> io::Result<()> {
+    pub(super) fn remove(mut self) -> io::Result<()> {
         fs::remove_file(self.0.take().expect("not yet removed"))
     }
 }
@@ -708,7 +711,7 @@ fn file_trial_on(
 
 impl Stat {
     /// `median (min–max)` with `decimals` places.
-    fn cell(&self, decimals: usize) -> String {
+    pub(super) fn cell(&self, decimals: usize) -> String {
         format!(
             "{:.d$} ({:.d$}–{:.d$})",
             self.median,
@@ -719,7 +722,7 @@ impl Stat {
     }
 }
 
-fn opt_cell(stat: Option<Stat>, decimals: usize) -> String {
+pub(super) fn opt_cell(stat: Option<Stat>, decimals: usize) -> String {
     stat.map_or_else(|| "–".to_owned(), |s| s.cell(decimals))
 }
 
@@ -806,7 +809,7 @@ impl Report {
     }
 }
 
-fn dedup(mut v: Vec<&str>) -> Vec<&str> {
+pub(super) fn dedup(mut v: Vec<&str>) -> Vec<&str> {
     let mut seen = Vec::new();
     v.retain(|x| {
         let new = !seen.contains(x);
