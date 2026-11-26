@@ -26,10 +26,13 @@
 //!   [`Loader::set_budget`] waits for that, so [`Resize::met_deadline`] is true only when the
 //!   pages it evicted, and the pages a concurrent `get` evicted, are out of RAM.
 //!
-//! A hit can have work too. [`Loader::audit`] finds charged pages the kernel took, and the first
-//! `get` of that tensor afterwards reads them back with `pread` outside the lock, while the tensor
+//! A hit can have work too. Before it pins a resident tensor, [`Loader::get`] probes the tensor's
+//! pages with `mincore`, holding no lock, and tells the ledger which charged pages the kernel took
+//! ([`Loader::audit`] does the same for every resident tensor). The admission that follows hands
+//! those pages to this `get`, which reads them back with `pread` outside the lock, while the tensor
 //! is `Resident`. A `get` of the tensor waits until that read ends (`State::rewarming`), so no
-//! guard is returned over pages that are not in RAM. The ledger does not track it: it is a read in
+//! guard is returned over pages that are not in RAM. If the read fails, the pages go back to the
+//! ledger and the next `get` reads them again. The ledger does not track the read: it is a read in
 //! flight, like an invalidation, and no accounting decision depends on it.
 //!
 //! What this buys over invalidating under the lock: hits, unpins, [`Loader::usage`] and the
@@ -267,7 +270,9 @@ impl Loader {
     ///
     /// Fails with `TooLarge` if the tensor alone exceeds the budget, and with `Pinned` if pinned
     /// and warming tensors leave no room. A cold `get` also waits for any invalidation in flight,
-    /// and a `get` of a tensor waits for another `get` that is reading its stolen pages back.
+    /// and a `get` of a tensor waits for another `get` that is reading its stolen pages back. A
+    /// `get` of a resident tensor probes its pages with `mincore` first, about 0.25 µs per 16 KiB
+    /// page, and reads back with `pread` any the kernel took.
     pub fn get(&self, id: TensorId) -> Result<TensorGuard<'_>, LoadError> {
         match self.admit(id, Intent::Pin)? {
             Admitted::Hit { rewarm } => {
@@ -366,18 +371,8 @@ impl Loader {
                 .iter()
                 .find(|(run, _)| run.start <= span.start && span.end <= run.end)
                 .expect("every span lies in the union");
-            let mut page = span.start;
-            while page < span.end {
-                if flags[(page - run.start) as usize] {
-                    page += 1;
-                    continue;
-                }
-                let start = page;
-                while page < span.end && !flags[(page - run.start) as usize] {
-                    page += 1;
-                }
-                stolen.push((*id, PageRun::from(start..page)));
-            }
+            let gaps = missing_runs(flags, run.start, span.clone());
+            stolen.extend(gaps.into_iter().map(|gap| (*id, gap)));
         }
         if !stolen.is_empty() {
             let mut st = self.lock();
@@ -462,9 +457,16 @@ impl Loader {
         bytes.start as usize..(bytes.end as usize).min(self.map.len())
     }
 
+    /// The runs of `span` (in pages) that `mincore` reports out of RAM.
+    fn missing_pages(&self, span: Range<u64>) -> io::Result<Vec<PageRun>> {
+        let flags = self.map.incore(self.byte_range(span.clone().into()))?;
+        Ok(missing_runs(&flags, span.start, span))
+    }
+
     /// Runs the ledger's admission until it answers for this thread.
     fn admit(&self, id: TensorId, intent: Intent) -> Result<Admitted<'_>, LoadError> {
         let mut st = self.lock();
+        let mut probed = false;
         loop {
             // Nothing charges new pages while an invalidation is in flight (see the module docs).
             if st.invalidating > 0 && st.ledger.state(id) == TensorState::Cold {
@@ -476,6 +478,25 @@ impl Loader {
             }
             if intent == Intent::Pin && st.rewarming.contains(&id) {
                 st = self.wait(st);
+                continue;
+            }
+            // The kernel may have taken pages of a resident tensor since it was warmed. Look with no
+            // lock held and tell the ledger, so the admission below hands the gap back as `rewarm`.
+            // If another thread evicts or refills the tensor meanwhile, the ledger ignores the gap
+            // or one redundant `pread` of cached pages follows.
+            if intent == Intent::Pin
+                && !probed
+                && matches!(st.ledger.state(id), TensorState::Resident { .. })
+            {
+                let span = st.ledger.view().span(id);
+                drop(st);
+                let missing = self.missing_pages(span)?;
+                st = self.lock();
+                let at = self.now();
+                for run in missing {
+                    st.ledger.stolen(id, run, at);
+                }
+                probed = true;
                 continue;
             }
             match st.ledger.admit(id, intent, self.now())? {
@@ -538,6 +559,25 @@ impl Loader {
         }
         Ok(())
     }
+}
+
+/// The runs of `span` that `flags` marks out of RAM. `flags[i]` is the state of page `first + i`,
+/// and `span` lies inside the pages `flags` covers.
+fn missing_runs(flags: &[bool], first: u64, span: Range<u64>) -> Vec<PageRun> {
+    let mut runs = Vec::new();
+    let mut page = span.start;
+    while page < span.end {
+        if flags[(page - first) as usize] {
+            page += 1;
+            continue;
+        }
+        let start = page;
+        while page < span.end && !flags[(page - first) as usize] {
+            page += 1;
+        }
+        runs.push(PageRun::from(start..page));
+    }
+    runs
 }
 
 enum Admitted<'l> {
