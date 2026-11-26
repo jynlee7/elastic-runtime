@@ -591,7 +591,7 @@ impl Residency {
         slot.stolen.extend(runs.into_iter().filter_map(|run| {
             let start = run.start.max(span.start);
             let end = run.end().min(span.end);
-            (start < end).then_some(PageRun {
+            (start < end).then(|| PageRun {
                 start,
                 len: end - start,
             })

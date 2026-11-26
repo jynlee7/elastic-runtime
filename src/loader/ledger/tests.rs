@@ -369,6 +369,20 @@ fn stolen_runs_records_the_same_gaps_as_one_call_per_run() {
 }
 
 #[test]
+fn a_stolen_run_wholly_outside_the_span_is_ignored() {
+    let specs = TensorSpec::packed([(8, None)]);
+    let mut r = ledger(&specs, 8);
+    get(&mut r, 0);
+    r.unpin(id(0), T0);
+    r.stolen_runs(id(0), [run(9, 1), run(20, 3)], T0);
+    r.stolen(id(0), run(9, 1), T0);
+    assert_eq!(
+        r.admit(id(0), Intent::Pin, T0),
+        Ok(Access::Hit { rewarm: vec![] })
+    );
+}
+
+#[test]
 fn stolen_is_ignored_for_tensors_that_are_not_resident() {
     let specs = TensorSpec::packed([(4, None)]);
     let mut r = ledger(&specs, 8);
