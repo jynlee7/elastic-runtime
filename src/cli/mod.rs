@@ -26,6 +26,7 @@ macro_rules! subcommands {
 
 subcommands! {
     Bench => bench,
+    Load => load,
     Stats => stats,
     Monitor => monitor,
     WatchLaunches => watch_launches,
