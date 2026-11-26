@@ -26,15 +26,15 @@ pub fn vm_info() -> Result<libc::vm_statistics64> {
     }
 }
 
-/// `ri_phys_footprint` of `pid`, in bytes.
-pub fn phys_footprint(pid: libc::pid_t) -> Result<u64> {
+/// `proc_pid_rusage(RUSAGE_INFO_V2)` of `pid`.
+pub fn rusage(pid: libc::pid_t) -> Result<libc::rusage_info_v2> {
     let mut info: libc::rusage_info_v2 = unsafe { mem::zeroed() };
     // SAFETY: the kernel fills a rusage_info_v2 at the address we pass for flavor V2.
     let rc = unsafe {
         libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, ptr::from_mut(&mut info).cast())
     };
     if rc == 0 {
-        Ok(info.ri_phys_footprint)
+        Ok(info)
     } else {
         Err(io::Error::last_os_error())
     }
