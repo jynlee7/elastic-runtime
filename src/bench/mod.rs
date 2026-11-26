@@ -4,6 +4,7 @@
 pub mod pair;
 pub mod prefetch;
 pub mod release;
+pub mod resize;
 pub mod serve;
 pub mod synth;
 pub(crate) mod sys;
