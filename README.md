@@ -24,7 +24,7 @@ The binary is a thin CLI over the `elastic` library. Memory readings live in `sr
 
 To add a subcommand, create `src/cli/<name>.rs` with a `pub struct Args` (clap) and `pub fn run(Args)`, then add one line to the `subcommands!` list in `src/cli/mod.rs`.
 
-`is_game` comes from the app's `LSApplicationCategoryType` (`public.app-category.games` or any `*-games`). Many Steam and Windows-port games declare none and read `false`; `elastic run --game <bundle-id>` (`launches::GameRules::extra`) marks one as a game.
+`is_game` comes from the app's `LSApplicationCategoryType` (`public.app-category.games` or any `*-games`). Many Steam and Windows-port games declare none and read `false`; library callers can add their bundle ids to `launches::GameRules::extra` to mark them as games.
 
 Two end-to-end tests are gated:
 
