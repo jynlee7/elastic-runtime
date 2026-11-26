@@ -473,6 +473,74 @@ fn a_get_of_a_tensor_whose_eviction_is_in_flight_waits_for_it() {
     assert_eq!(&loader.get(x).unwrap()[..], fx.expected(x));
 }
 
+/// A loader with the 8 MiB embedding and three matrices in RAM, unpinned, in a 15 MiB budget. A
+/// `get` of the returned fourth matrix evicts the embedding, the least recently used: 8 MiB leave
+/// the charge and 2 MiB enter it.
+fn loader_where_a_matrix_get_evicts_the_embedding(fx: &Fixture) -> (Loader, TensorId) {
+    let loader = fx.open(15 * MIB);
+    let embd = fx.index.by_name("token_embd.weight").unwrap();
+    let matrices = fx.matrices();
+    for id in [embd, matrices[0], matrices[1], matrices[2]] {
+        drop(loader.get(id).unwrap());
+    }
+    (loader, matrices[3])
+}
+
+#[test]
+fn a_shrink_reports_only_once_an_eviction_in_flight_has_finished() {
+    // Thread A admits a matrix, which uncharges the embedding, and has not yet run the embedding's
+    // `msync`: its 8 MiB are in RAM and charged to no one. A shrink to what is charged now finds
+    // nothing of its own to evict. It must still wait for A, or the caller takes memory that the
+    // embedding holds.
+    let fx = Fixture::new();
+    let (loader, matrix) = loader_where_a_matrix_get_evicts_the_embedding(&fx);
+    let loader = &loader;
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| {
+        let Admitted::Warm(reading) = loader.admit(matrix, Intent::Pin).unwrap() else {
+            panic!("the matrix is cold");
+        };
+        assert!(reading.evict.is_some(), "the matrix evicts the embedding");
+        let budget = loader.usage().charged;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        scope.spawn(move || {
+            let resize = loader.set_budget(Budget(Bytes(budget)), deadline).unwrap();
+            tx.send((resize, resident(loader))).unwrap();
+        });
+        if let Ok((resize, ram)) = rx.recv_timeout(Duration::from_millis(200)) {
+            panic!(
+                "set_budget returned {resize:?} with {ram} bytes in RAM against a budget of \
+                 {budget}, while the embedding's eviction was in flight"
+            );
+        }
+        drop(reading.finish().unwrap());
+        let (resize, ram) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(resize.met_deadline, "{resize:?}");
+        assert_eq!(resize.still_pinned.0, 0);
+        assert!(
+            ram <= budget,
+            "{ram} bytes in RAM against a budget of {budget}"
+        );
+    });
+}
+
+#[test]
+fn a_shrink_still_waiting_on_an_eviction_in_flight_at_its_deadline_says_so() {
+    let fx = Fixture::new();
+    let (loader, matrix) = loader_where_a_matrix_get_evicts_the_embedding(&fx);
+    let Admitted::Warm(reading) = loader.admit(matrix, Intent::Pin).unwrap() else {
+        panic!("the matrix is cold");
+    };
+    assert!(reading.evict.is_some(), "the matrix evicts the embedding");
+    // This thread is the paused get, so nothing finishes the eviction before the deadline.
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let budget = loader.usage().charged;
+    let resize = loader.set_budget(Budget(Bytes(budget)), deadline).unwrap();
+    assert!(!resize.met_deadline, "{resize:?}");
+    assert!(resize.took >= Duration::from_millis(250), "{resize:?}");
+    drop(reading.finish().unwrap());
+}
+
 #[test]
 fn threads_that_get_the_same_cold_tensor_wait_and_it_is_read_once() {
     let fx = Fixture::new();
