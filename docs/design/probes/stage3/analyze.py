@@ -1,11 +1,15 @@
 """Usage: python3 -I analyze.py <out dir>. One line per trial: idle swap drift (max-min over the
 5 s idle window), swap growth over the alloc window (max during alloc minus value at alloc start),
-compressor change, min free, pressure levels seen."""
+compressor change, min free, pressure levels seen. A trial with a .rejected file prints its reason
+instead."""
 import glob, os, re, sys
 
 out = sys.argv[1]
 for marks in sorted(glob.glob(os.path.join(out, "trial-*.marks")), key=lambda p: int(re.search(r"trial-(\d+)", p)[1])):
     base = marks[:-6]
+    if os.path.exists(base + ".rejected"):
+        print(os.path.basename(base), "rejected:", open(base + ".rejected").read().strip())
+        continue
     m = dict(l.split() for l in open(marks))
     m = {k: int(v) for k, v in m.items()}
     s = [tuple(map(int, l.split())) for l in open(base + ".samples") if l.strip()]

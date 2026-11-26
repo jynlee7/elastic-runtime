@@ -16,4 +16,6 @@ python3 -I analyze.py out
 rm big.bin
 ```
 
-`quit_trials.sh` opens and quits Chess five times. It quits Chess with an Apple Event and kills it if it is still running at the end.
+`quit_trials.sh` opens and quits Chess five times, quitting it with an Apple Event. Every wait has a deadline. A trial whose quit fails or that misses a deadline is rejected, and the script kills Chess and the probe before the next trial and when it exits.
+
+`swap_trials.sh` bounds the holder's warm and shrink, and rejects a trial whose holder or sampler dies or whose allocator fails. It writes the reason to `out/trial-<n>-<mode>.rejected`, kills the holder and sampler, and `analyze.py` skips the trial.

@@ -225,7 +225,7 @@ elastic run --model <gguf> --budget <MiB> [--floor <MiB>] [--grace <s>] [--game 
 - `--floor` defaults to the larger of the largest tensor rounded up to a page and 256 MiB.
 - `--paused` starts the controller paused. The bench's control run uses it, so the control and the main run differ only in whether the controller may resize.
 - `--hold` runs the hold client described below. Stage 4's inference loop replaces it.
-- `--events` writes one `RuntimeState` JSON line per change. The bench reads this file, and it has the same lines the stage 5 socket will send.
+- `--events` writes the log described in [the events file](#the-events-file). The bench learns what the runtime saw and did only from this file.
 
 ### Threads
 
@@ -278,13 +278,46 @@ pub struct ResizeRecord {
 	pub from: Bytes,
 	pub to: Bytes,
 	pub cause: Cause,          // the menu renders {kind: "game", name: "Chess"} as "shrank for Chess"
+	/// `at` is when the control thread called `set_budget`. The call returned at `at + took_ms`.
 	pub took_ms: u64,
 	pub met_deadline: bool,
 	pub still_pinned: Bytes,
 }
 ```
 
-The stage 5 socket is a Unix domain socket at `$TMPDIR/elastic-<uid>.sock`, with newline-delimited JSON. On connect, the server sends the current `RuntimeState`. After that, it sends one line per change, so the menu updates within the 1 s that stage 5 requires without polling. A client sends `{"pause": true}` or `{"pause": false}`, and the socket thread turns each into `Input::Pause`. Stage 3 builds none of the socket. It builds the struct and the `--events` file, which carries the same lines.
+The stage 5 socket is a Unix domain socket at `$TMPDIR/elastic-<uid>.sock`, with newline-delimited JSON. On connect, the server sends the current `RuntimeState`. After that, it sends one line per change, so the menu updates within the 1 s that stage 5 requires without polling. A client sends `{"pause": true}` or `{"pause": false}`, and the socket thread turns each into `Input::Pause`. Stage 3 builds none of the socket. It builds the struct and the `--events` file, whose `state` lines are the lines the socket will send.
+
+### The events file
+
+`RuntimeState` stays what the menu needs. It holds game names only, and its `at` is when the control thread rebuilt it. That time can trail the watcher by a whole `set_budget` call, because inputs queue while a shrink runs. So the bench cannot read launch or quit times from it. The `--events` file therefore carries three kinds of lines, tagged by `line`:
+
+```rust
+#[derive(Serialize)]
+#[serde(tag = "line", rename_all = "lowercase")]
+pub enum EventLine {
+	/// A changed `RuntimeState`. The stage 5 socket sends only these.
+	State(RuntimeState),
+	/// Each `AppEvent` of an `AppsChanged`, written when the control thread receives it, before it
+	/// calls `step`. `at` is the watcher's scan time, not the time of the write.
+	App(AppEvent),
+	/// The hold client's counters since start. Written once a second while they change, and once
+	/// more when `elastic run` exits on SIGTERM.
+	Hold(HoldStats),
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct HoldStats {
+	pub passes: u64,
+	pub hits: u64,
+	pub misses: u64,
+	pub hash_mismatches: u64,
+	/// Every `get` error, `Pinned` included.
+	pub get_errors: u64,
+	pub reread: Bytes,
+}
+```
+
+The control thread stays the only writer. It reads `HoldStats` from atomics that the hold client increments. Every timestamp in the file is wall-clock time in unix seconds with microseconds, the same clock the bench uses for its own marks.
 
 `charged` is the ledger's number, not `mincore`. A whole-file `mincore` costs 29–42 ms per GiB, so the runtime does not read it once a second. The bench reads `mincore` itself.
 
@@ -304,15 +337,15 @@ The defaults are `--budget 5120`, `--floor 256`, and `--alloc 4096`, all in MiB.
 2. Start the sampler thread. It reads `vm.swapusage`, free pages, the compressor size, and the pressure level every 50 ms. Record 5 s of idle samples.
 3. Run `open -a Chess` and record `t_open`. Find Chess's pid with `proc_listpids`, read its start time with `proc_pidinfo(PROC_PIDTBSDINFO)`, and arm `NOTE_EXIT` on it. Poll `CGWindowListCopyWindowInfo` every 5 ms for its first layer-0 window, `t_window`.
 4. **Allocate when the game has finished loading.** Start the allocator child at `t_window`. It maps `--alloc` MiB of anonymous memory and fills it with incompressible data, as `alloc.c` does. Then it holds the memory for 4 s and reports its fill time. This matches the PLAN wording: by the time the game has loaded, a second process can take the target amount without swap. `--alloc-at open` starts the allocator at `t_open` instead, so the game's allocation races the shrink. That mode is reported and not gated. The allocator fills 4 GiB in about 1.07 s, about 3.7 GiB/s, and the shrink ends 0.4–0.65 s after `open`, so up to half the fill would come before the shrink. A real game reads and decompresses assets for seconds before it allocates that much, so the race mode is harsher than a real launch.
-5. Read from the runtime's `--events` file the launch it saw, its `ResizeRecord`, and the time the shrink returned, `t_shrunk`.
-6. After the allocator exits, quit Chess with an Apple Event. Record `t_exit` from `NOTE_EXIT`. Read from the events file when `games` became empty, `t_seen`, when the budget went back to full, `t_grow`, and when `warming` became false, `t_warm`. Kill Chess if it is still running after 5 s, so the bench never leaves Chess open.
-7. Stop `elastic run`. Delete the model file if the bench made it.
+5. Read from the runtime's `--events` file the `app` line for Chess's launch, whose `at` is `t_seen_launch`, and the `ResizeRecord` of the shrink. The shrink returned at `t_shrunk`, which is its `at + took_ms`.
+6. After the allocator exits, quit Chess with an Apple Event. Record `t_exit` from `NOTE_EXIT`. Read from the events file the `app` line for Chess's quit, whose `at` is `t_seen`, and the `ResizeRecord` of the grow, whose `at + took_ms` is `t_grow`. `t_warm` is the `at` of the first `state` line after the grow with `warming` false. The state is rebuilt once a second, so `t_warm` can be up to 1 s late. Kill Chess if it is still running after 5 s, so the bench never leaves Chess open.
+7. Stop `elastic run` with SIGTERM and read the last `hold` line, which `elastic run` writes as it exits. Delete the model file if the bench made it.
 
 ### Definitions
 
 - **"Before the game finishes loading"** means `t_shrunk < t_window`, and `met_deadline` is true. `t_window` is Chess's first on-screen window, 1.15–1.71 s after `open` in the probe. Chess loads fast, so this is a strict bound. A large game takes many seconds to show its first window. The bench also reports the margin, `t_window - t_shrunk`.
-- **Watcher latency** is the time from the launch event's `at` back to Chess's process start time. The bench also reports the time from `t_open`. That number includes the time `open` takes to start the process, which was 121–197 ms to a visible pid in the probe.
-- **Shrink latency** is `ResizeRecord::took_ms`, together with the time from the launch event to `t_shrunk`.
+- **Watcher latency** is `t_seen_launch` minus Chess's process start time. The bench also reports the time from `t_open`. That number includes the time `open` takes to start the process, which was 121–197 ms to a visible pid in the probe.
+- **Shrink latency** is `ResizeRecord::took_ms`, together with `t_shrunk - t_seen_launch`.
 - **Quit latency** is `t_seen - t_exit`. It should be at most 100 ms plus one scan.
 - **Grow-back** is `t_grow - t_exit`, which should be `grace` plus the quit latency. The bench also reports `t_warm - t_grow` and the warm rate in GiB/s.
 - **Swap growth** is the largest `vm.swapusage` used value from `t_open` to 2 s after the allocator exits, minus the value at `t_open`.
@@ -329,7 +362,7 @@ The session passes when all of these hold:
 - In every main run, `t_shrunk < t_window` and `met_deadline` is true.
 - In every main run, the watcher saw the launch within 250 ms of Chess's process start.
 - In every main run, the budget is back to full within `grace + 0.5 s` of `t_exit`, and `warming` ends within 120 s.
-- In every run, the hold client saw 0 hash mismatches and 0 `get` errors. A `Pinned` error counts as an error.
+- In every run, the last `hold` line shows 0 `hash_mismatches` and 0 `get_errors`. A `Pinned` error counts as an error. A run fails if its events file lacks the final `hold` line, the launch or quit `app` line, or, in a main run, the shrink or grow `ResizeRecord`.
 - After each shrink, the bench's `mincore` of the file reads at most `floor + still_pinned + 2 MiB`, the stage 2 read-ahead slack.
 
 A control run differs from a main run only by `--paused`. In a control run, Chess launches, the controller logs the game but keeps the target at `full`, the hold client keeps re-reading the pages that the game's allocation takes, and swap grows. The probe's control runs show the expected pattern: 52–65 MiB free at the allocation start, 298–1113 MiB of swap growth, and 1.5–2.2 GiB re-read by the holder during the allocation.
@@ -356,7 +389,7 @@ Each unit lands alone, with its own check. The riskiest unit comes first, after 
 3. **`bench(loader): hit path and resize concurrency on the real model`.** This extends `elastic bench serve` with `--pattern hot` and `--resize-every <ms>`, as section 4 describes for #21 items 3 and 4. Check: 0 hash mismatches, no errors other than `Pinned`, `mincore` within `budget + still_pinned + 2 MiB` at quiescent points, and a hit-only pass with a hit rate of at least 99%. The results go into `docs/bench/serve.md`.
 4. **`feat(launches): report quits and the running app set`.** This adds `App`, `AppEvent`, `AppsChanged`, `GameRules`, and the callback form of `watch`. It moves `watch-launches` to the new types. Check: unit tests on `update` for quits, reuse, and the baseline. Also a test that launches Chess, quits it, and sees one launch and one quit within 300 ms of the exit. The Chess test is ignored in CI, like the 1c test.
 5. **`feat(elastic): resize controller`.** This is the pure `Controller` from section 2. Check: the unit tests listed in section 2.
-6. **`feat(cli): elastic run`.** This adds the control thread, warmer, hold client, `subscribe_with`, `RuntimeState`, and `--events`. Check: an integration test on a 64 MiB synthetic model. It feeds the control loop a scripted `AppsChanged` through a test seam and asserts the events file shows the shrink, the grace, and the grow, with `mincore` at the floor after the shrink. A manual run with Chess is recorded in the PR.
+6. **`feat(cli): elastic run`.** This adds the control thread, warmer, hold client, `subscribe_with`, `RuntimeState`, `EventLine`, and `--events`. Check: an integration test on a 64 MiB synthetic model. It feeds the control loop a scripted `AppsChanged` through a test seam and asserts the events file shows the `app` lines with the scripted `at`, the shrink, the grace, the grow, and a final `hold` line, with `mincore` at the floor after the shrink. A manual run with Chess is recorded in the PR.
 7. **`feat(bench): elastic bench resize verifies stage 3`.** This is section 4. Commit `docs/bench/resize.md` and the JSON. Tick stage 3 in the PLAN if the session passes, and comment on #21 with the item mapping.
 
 Units 1 to 3 do not depend on 4 to 6, and units 4 and 5 do not depend on each other.
