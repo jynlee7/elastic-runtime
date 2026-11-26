@@ -12,6 +12,7 @@ use elastic::{
         serve, synth,
         warm::{self, Evict, HogSpec, Warm},
     },
+    loader::policy::ReuseInterval,
     stats::{Bytes, PressureLevel, SystemMemory},
 };
 
@@ -31,7 +32,8 @@ enum Bench {
     /// The Stage 2 predicate: serve every tensor of a model file through a budget, several
     /// times, and check the bytes and the file's pages in RAM.
     Serve(ServeArgs),
-    /// The Stage 4 prefetch evaluation. For now it only writes a model's tensor table.
+    /// The Stage 4 check: does the reuse-interval predictor beat LRU on the held-out traces?
+    /// Prints one row per trace and budget, and fails when the bar fails.
     Prefetch(PrefetchArgs),
     /// Write a synthetic 8B-shaped GGUF of a chosen size to disk without holding it in memory.
     Synth(SynthArgs),
@@ -110,9 +112,12 @@ struct ServeArgs {
 
 #[derive(clap::Args)]
 struct PrefetchArgs {
-    /// Print this GGUF file's tensor table (name, offset, length) as TSV.
-    #[arg(long, value_name = "GGUF")]
-    dump_index: PathBuf,
+    /// Instead of the check, print this GGUF file's tensor table (name, offset, length) as TSV.
+    #[arg(long, value_name = "GGUF", conflicts_with = "json")]
+    dump_index: Option<PathBuf>,
+    /// Also write every row as JSON to this file.
+    #[arg(long, value_name = "PATH")]
+    json: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -130,10 +135,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         Bench::Release(args) => run_release(args),
         Bench::Warm(args) => run_warm(args),
         Bench::Serve(args) => run_serve(args),
-        Bench::Prefetch(args) => {
-            write!(io::stdout(), "{}", prefetch::dump_index(&args.dump_index)?)?;
-            Ok(())
-        }
+        Bench::Prefetch(args) => run_prefetch(args),
         Bench::Synth(args) => run_synth(args),
         Bench::Hog { mib } => Ok(warm::hog(Bytes(mib << 20))?),
     }
@@ -262,6 +264,24 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         Err("the run did not show what its mode requires; see the table".into())
+    }
+}
+
+fn run_prefetch(args: PrefetchArgs) -> Result<(), Box<dyn Error>> {
+    if let Some(path) = args.dump_index {
+        write!(io::stdout(), "{}", prefetch::dump_index(&path)?)?;
+        return Ok(());
+    }
+    let rows = prefetch::run(prefetch::HELD_OUT, || Box::new(ReuseInterval::new()));
+    if let Some(path) = args.json {
+        fs::write(path, serde_json::to_string_pretty(&rows)?)?;
+    }
+    write!(io::stdout(), "{}", prefetch::to_markdown(&rows))?;
+    let failed = prefetch::check(&rows).len();
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("{failed} rows fail the bar; see the fails column").into())
     }
 }
 

@@ -1,0 +1,407 @@
+[
+  {
+    "workload": "chat",
+    "seed": 1000,
+    "working_set": 1101479936,
+    "budget_pct": 25,
+    "sweeps": 405,
+    "lru": {
+      "hit_rate": 0.0,
+      "bytes_read": 447121932288
+    },
+    "lru_block": {
+      "hit_rate": 0.9032833633365727,
+      "bytes_read": 447121932288
+    },
+    "mru": {
+      "hit_rate": 0.031925570725334945,
+      "bytes_read": 405296218112
+    },
+    "predictor": {
+      "hit_rate": 0.030682958691115324,
+      "bytes_read": 406057549824
+    },
+    "belady": {
+      "hit_rate": 0.03293718436857784,
+      "bytes_read": 404990410752
+    }
+  },
+  {
+    "workload": "chat",
+    "seed": 1000,
+    "working_set": 1101479936,
+    "budget_pct": 50,
+    "sweeps": 405,
+    "lru": {
+      "hit_rate": 0.0,
+      "bytes_read": 447121932288
+    },
+    "lru_block": {
+      "hit_rate": 0.9032833633365727,
+      "bytes_read": 447121932288
+    },
+    "mru": {
+      "hit_rate": 0.33482818498988387,
+      "bytes_read": 232222162944
+    },
+    "predictor": {
+      "hit_rate": 0.3350671488426184,
+      "bytes_read": 231728087040
+    },
+    "belady": {
+      "hit_rate": 0.3380382660782846,
+      "bytes_read": 230951780352
+    }
+  },
+  {
+    "workload": "chat",
+    "seed": 1000,
+    "working_set": 1101479936,
+    "budget_pct": 75,
+    "sweeps": 405,
+    "lru": {
+      "hit_rate": 0.0,
+      "bytes_read": 447121932288
+    },
+    "lru_block": {
+      "hit_rate": 0.9032833633365727,
+      "bytes_read": 447121932288
+    },
+    "mru": {
+      "hit_rate": 0.6577400391900718,
+      "bytes_read": 117471707136
+    },
+    "predictor": {
+      "hit_rate": 0.6581223813544471,
+      "bytes_read": 116454096896
+    },
+    "belady": {
+      "hit_rate": 0.6611173949753867,
+      "bytes_read": 115379929088
+    }
+  },
+  {
+    "workload": "rerank",
+    "seed": 1001,
+    "working_set": 468221952,
+    "budget_pct": 25,
+    "sweeps": 58,
+    "lru": {
+      "hit_rate": 0.0,
+      "bytes_read": 27449556992
+    },
+    "lru_block": {
+      "hit_rate": 0.9032258064516129,
+      "bytes_read": 27449556992
+    },
+    "mru": {
+      "hit_rate": 0.2382091212458287,
+      "bytes_read": 20802420736
+    },
+    "predictor": {
+      "hit_rate": 0.23815350389321469,
+      "bytes_read": 20799094784
+    },
+    "belady": {
+      "hit_rate": 0.2382091212458287,
+      "bytes_read": 20802420736
+    }
+  },
+  {
+    "workload": "rerank",
+    "seed": 1001,
+    "working_set": 468221952,
+    "budget_pct": 50,
+    "sweeps": 58,
+    "lru": {
+      "hit_rate": 0.0,
+      "bytes_read": 27449556992
+    },
+    "lru_block": {
+      "hit_rate": 0.9032258064516129,
+      "bytes_read": 27449556992
+    },
+    "mru": {
+      "hit_rate": 0.49477196885428254,
+      "bytes_read": 13820952576
+    },
+    "predictor": {
+      "hit_rate": 0.49471635150166854,
+      "bytes_read": 13817643008
+    },
+    "belady": {
+      "hit_rate": 0.49477196885428254,
+      "bytes_read": 13820952576
+    }
+  },
+  {
+    "workload": "rerank",
+    "seed": 1001,
+    "working_set": 468221952,
+    "budget_pct": 75,
+    "sweeps": 58,
+    "lru": {
+      "hit_rate": 0.0,
+      "bytes_read": 27449556992
+    },
+    "lru_block": {
+      "hit_rate": 0.9032258064516129,
+      "bytes_read": 27449556992
+    },
+    "mru": {
+      "hit_rate": 0.7448275862068966,
+      "bytes_read": 6931824640
+    },
+    "predictor": {
+      "hit_rate": 0.7446051167964405,
+      "bytes_read": 6931906560
+    },
+    "belady": {
+      "hit_rate": 0.7448275862068966,
+      "bytes_read": 6931824640
+    }
+  },
+  {
+    "workload": "qmd",
+    "seed": 1002,
+    "working_set": 1682882560,
+    "budget_pct": 25,
+    "sweeps": 272,
+    "lru": {
+      "hit_rate": 0.0224,
+      "bytes_read": 245066825728
+    },
+    "lru_block": {
+      "hit_rate": 0.9056,
+      "bytes_read": 245066825728
+    },
+    "mru": {
+      "hit_rate": 0.07657481481481482,
+      "bytes_read": 214439690240
+    },
+    "predictor": {
+      "hit_rate": 0.3393422222222222,
+      "bytes_read": 146115166208
+    },
+    "belady": {
+      "hit_rate": 0.3644562962962963,
+      "bytes_read": 143201959936
+    }
+  },
+  {
+    "workload": "qmd",
+    "seed": 1002,
+    "working_set": 1682882560,
+    "budget_pct": 50,
+    "sweeps": 272,
+    "lru": {
+      "hit_rate": 0.2612148148148148,
+      "bytes_read": 214304391168
+    },
+    "lru_block": {
+      "hit_rate": 0.9287111111111112,
+      "bytes_read": 214304391168
+    },
+    "mru": {
+      "hit_rate": 0.42448592592592593,
+      "bytes_read": 125016178688
+    },
+    "predictor": {
+      "hit_rate": 0.7168474074074074,
+      "bytes_read": 60225126400
+    },
+    "belady": {
+      "hit_rate": 0.7357866666666667,
+      "bytes_read": 56357060608
+    }
+  },
+  {
+    "workload": "qmd",
+    "seed": 1002,
+    "working_set": 1682882560,
+    "budget_pct": 75,
+    "sweeps": 272,
+    "lru": {
+      "hit_rate": 0.9482666666666667,
+      "bytes_read": 7383990272
+    },
+    "lru_block": {
+      "hit_rate": 0.9952,
+      "bytes_read": 7383990272
+    },
+    "mru": {
+      "hit_rate": 0.7694577777777778,
+      "bytes_read": 29487611904
+    },
+    "predictor": {
+      "hit_rate": 0.9552592592592593,
+      "bytes_read": 5987532800
+    },
+    "belady": {
+      "hit_rate": 0.9686044444444445,
+      "bytes_read": 3394928640
+    }
+  },
+  {
+    "workload": "qmd",
+    "seed": 1003,
+    "working_set": 1682882560,
+    "budget_pct": 25,
+    "sweeps": 314,
+    "lru": {
+      "hit_rate": 0.009704251386321626,
+      "bytes_read": 301193084928
+    },
+    "lru_block": {
+      "hit_rate": 0.9043438077634011,
+      "bytes_read": 301193084928
+    },
+    "mru": {
+      "hit_rate": 0.0581022797288971,
+      "bytes_read": 264873508864
+    },
+    "predictor": {
+      "hit_rate": 0.2950913945368659,
+      "bytes_read": 183929847808
+    },
+    "belady": {
+      "hit_rate": 0.30997124666255904,
+      "bytes_read": 181374402560
+    }
+  },
+  {
+    "workload": "qmd",
+    "seed": 1003,
+    "working_set": 1682882560,
+    "budget_pct": 50,
+    "sweeps": 314,
+    "lru": {
+      "hit_rate": 0.1847915383035531,
+      "bytes_read": 275163332608
+    },
+    "lru_block": {
+      "hit_rate": 0.9212877387553913,
+      "bytes_read": 275163332608
+    },
+    "mru": {
+      "hit_rate": 0.41057712055863627,
+      "bytes_read": 141645824000
+    },
+    "predictor": {
+      "hit_rate": 0.7001540357362909,
+      "bytes_read": 74455433216
+    },
+    "belady": {
+      "hit_rate": 0.7130724994865475,
+      "bytes_read": 70878199808
+    }
+  },
+  {
+    "workload": "qmd",
+    "seed": 1003,
+    "working_set": 1682882560,
+    "budget_pct": 75,
+    "sweeps": 314,
+    "lru": {
+      "hit_rate": 0.9551756007393716,
+      "bytes_read": 7383990272
+    },
+    "lru_block": {
+      "hit_rate": 0.9958410351201479,
+      "bytes_read": 7383990272
+    },
+    "mru": {
+      "hit_rate": 0.8288662969808995,
+      "bytes_read": 25222987776
+    },
+    "predictor": {
+      "hit_rate": 0.95978640377901,
+      "bytes_read": 6321242112
+    },
+    "belady": {
+      "hit_rate": 0.9727972889710412,
+      "bytes_read": 3394928640
+    }
+  },
+  {
+    "workload": "embed-heavy",
+    "seed": 1004,
+    "working_set": 1214660608,
+    "budget_pct": 25,
+    "sweeps": 197,
+    "lru": {
+      "hit_rate": 0.051537114903224754,
+      "bytes_read": 205421592576
+    },
+    "lru_block": {
+      "hit_rate": 0.9083293794276927,
+      "bytes_read": 205421592576
+    },
+    "mru": {
+      "hit_rate": 0.03651772713142783,
+      "bytes_read": 180976222208
+    },
+    "predictor": {
+      "hit_rate": 0.10744261383157998,
+      "bytes_read": 168589115392
+    },
+    "belady": {
+      "hit_rate": 0.1094386544722763,
+      "bytes_read": 168011972608
+    }
+  },
+  {
+    "workload": "embed-heavy",
+    "seed": 1004,
+    "working_set": 1214660608,
+    "budget_pct": 50,
+    "sweeps": 197,
+    "lru": {
+      "hit_rate": 0.051537114903224754,
+      "bytes_read": 205421592576
+    },
+    "lru_block": {
+      "hit_rate": 0.9083293794276927,
+      "bytes_read": 205421592576
+    },
+    "mru": {
+      "hit_rate": 0.31213494543610215,
+      "bytes_read": 120253546496
+    },
+    "predictor": {
+      "hit_rate": 0.42481307570229543,
+      "bytes_read": 97018888192
+    },
+    "belady": {
+      "hit_rate": 0.4333371508974002,
+      "bytes_read": 95688785920
+    }
+  },
+  {
+    "workload": "embed-heavy",
+    "seed": 1004,
+    "working_set": 1214660608,
+    "budget_pct": 75,
+    "sweeps": 197,
+    "lru": {
+      "hit_rate": 0.06161548403985537,
+      "bytes_read": 203719131136
+    },
+    "lru_block": {
+      "hit_rate": 0.9092455948037499,
+      "bytes_read": 203719131136
+    },
+    "mru": {
+      "hit_rate": 0.6454082884769555,
+      "bytes_read": 58839302144
+    },
+    "predictor": {
+      "hit_rate": 0.7673630994257293,
+      "bytes_read": 38853951488
+    },
+    "belady": {
+      "hit_rate": 0.774300158701592,
+      "bytes_read": 37822726144
+    }
+  }
+]
