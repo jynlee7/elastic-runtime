@@ -51,10 +51,13 @@ impl Faults {
         }
     }
 
+    /// Faults between two readings. The counts are process-wide and can go *down* when threads
+    /// exit (seen with tests running in parallel), so the difference saturates at 0 rather than
+    /// underflowing; a reading that spans other threads' work is approximate either way.
     pub fn since(self, earlier: Self) -> Self {
         Self {
-            minor: self.minor - earlier.minor,
-            major: self.major - earlier.major,
+            minor: self.minor.saturating_sub(earlier.minor),
+            major: self.major.saturating_sub(earlier.major),
         }
     }
 }

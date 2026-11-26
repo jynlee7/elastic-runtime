@@ -2,5 +2,6 @@
 //! the only module here with `unsafe`.
 
 pub mod release;
+pub mod serve;
 mod sys;
 pub mod warm;

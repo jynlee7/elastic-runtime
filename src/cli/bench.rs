@@ -8,6 +8,7 @@ use std::{
 use elastic::{
     bench::{
         release::{self, Config, Mechanism},
+        serve,
         warm::{self, Evict, HogSpec, Warm},
     },
     stats::{Bytes, PressureLevel, SystemMemory},
@@ -26,6 +27,9 @@ enum Bench {
     Release(ReleaseArgs),
     /// How fast a cold file's pages can be warmed, and which call takes them back out of RAM.
     Warm(WarmArgs),
+    /// The Stage 2 predicate: serve every tensor of a model file through a budget, several
+    /// times, and check the bytes and the file's pages in RAM.
+    Serve(ServeArgs),
     /// Helper for `bench warm --hog`: holds and keeps writing anonymous memory until stdin
     /// closes.
     #[command(hide = true)]
@@ -73,10 +77,37 @@ struct WarmArgs {
     json: Option<PathBuf>,
 }
 
+#[derive(clap::Args)]
+struct ServeArgs {
+    /// The GGUF model file.
+    #[arg(long, value_name = "GGUF")]
+    model: PathBuf,
+    /// How many bytes of the file may be in RAM at once.
+    #[arg(long, value_name = "MiB")]
+    budget: u64,
+    /// Passes over every tensor, in file order.
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..))]
+    passes: u64,
+    /// `none` and `dontneed` are controls: the loader never evicts, or evicts with
+    /// `MADV_DONTNEED`, and the run must overflow the budget.
+    #[arg(long, value_enum, default_value_t = serve::Evict::Invalidate)]
+    evict: serve::Evict,
+    /// `fault` is a control: no `pread`, so guard reads fault the pages in and must be slow.
+    #[arg(long, value_enum, default_value_t = serve::Warm::Pread)]
+    warm: serve::Warm,
+    /// Sample `mincore` and the other readings every this many gets.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+    stride: u64,
+    /// Also write the full report, every sample included, as JSON to this file.
+    #[arg(long, value_name = "PATH")]
+    json: Option<PathBuf>,
+}
+
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     match args.bench {
         Bench::Release(args) => run_release(args),
         Bench::Warm(args) => run_warm(args),
+        Bench::Serve(args) => run_serve(args),
         Bench::Hog { mib } => Ok(warm::hog(Bytes(mib << 20))?),
     }
 }
@@ -174,4 +205,35 @@ fn run_warm(args: WarmArgs) -> Result<(), Box<dyn Error>> {
     }
     writeln!(io::stdout(), "{}", report.to_markdown())?;
     Ok(())
+}
+
+fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
+    warn_if_pressured()?;
+    let config = serve::Config {
+        model: args.model,
+        budget: Bytes(args.budget << 20),
+        passes: args.passes as usize,
+        evict: args.evict,
+        warm: args.warm,
+        stride: args.stride as usize,
+    };
+    let report = serve::run(&config, |n, p| {
+        eprintln!(
+            "pass {}: {} misses, {:.2} GiB/s, {} major faults, {} mismatches",
+            n + 1,
+            p.misses,
+            p.gib_per_s(),
+            p.major_faults,
+            p.mismatches.len()
+        );
+    })?;
+    if let Some(path) = args.json {
+        fs::write(path, serde_json::to_string_pretty(&report)?)?;
+    }
+    writeln!(io::stdout(), "{}", report.to_markdown())?;
+    if report.holds {
+        Ok(())
+    } else {
+        Err("the run did not show what its mode requires; see the table".into())
+    }
 }
