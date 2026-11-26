@@ -234,3 +234,17 @@ Open unknowns:
 - How much read-ahead brings in uncharged pages. The 64 MiB slack is a guess.
 - Whether parallel `pread`s go past 2.8 GiB/s. Untested.
 - The budget floor is the largest tensor, about 0.43 GB for Llama `output.weight` in Q6_K. That figure comes from the shape, not from the file.
+
+## Accepted deviations during implementation
+
+The parent session reviewed and accepted each of these. They are recorded here so the sketch matches what was built.
+
+| PR | deviation | why it was accepted |
+|---|---|---|
+| 3 (ledger) | A prefetch may evict, at the policy's choice. `Lru::prefetch_after` stops the sibling list where the whole block no longer fits, and marks siblings as just used. | At steady state the budget is always full, so "drop a prefetch that would need to evict" would never prefetch anything. With the guard, a cyclic sweep goes from 0 of 144 hits to 96 of 144. |
+| 3 | `admit` charges the new tensor before evicting victims. | A page shared with a victim stays charged and is not invalidated only to be read again. |
+| 3 | `admit` returns `Access::{Hit{rewarm}, Wait, Warm(Admission), Skip}`. `warmed`, `warm_failed` and `unpin` return the page runs to invalidate. | The ledger stays pure: it says what I/O to do, and PR 4 does it. A failed `pread` must uncharge, so it gets an operation of its own. |
+| 3 | `Resize` carries `invalidate`, `charged_after` and `still_pinned`. `met_deadline` and `took` move to PR 4's wrapper. `AdmitError` is `TooLarge` or `Pinned`. `LoadError` wraps it with `Io` and `Format`. | Time and I/O are not ledger concerns. |
+| 3 | `simulate` takes the policy and `&[TensorSpec]` (page spans plus a `blk.N` group key), not sizes. | Block prefetch needs group keys and page spans. |
+| 3 | If the policy names no victim, or one that can't be evicted, the ledger evicts the evictable tensor with the lowest id. Misuse (`unpin` or `warmed` in the wrong state) panics. | A bad policy cannot break the invariants. Misuse is a caller bug. |
+| 4 (pending) | `TensorId` currently exists in both `gguf` and `loader::ledger`. PR 4 keeps one. | The two were written in parallel PRs. |
