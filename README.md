@@ -17,6 +17,7 @@ cargo run -- stats --watch 500  # one JSON line every 500 ms
 cargo run -- monitor            # one JSON line per memory-pressure event, starting with the current level
 cargo run -- watch-launches     # one JSON line per app launch, with `is_game`
 cargo run --release -- bench release  # how fast memory can be released and refaulted
+cargo run --release -- bench synth --out /tmp/model.gguf  # stream a synthetic 6 GiB GGUF to disk
 ```
 
 The binary is a thin CLI over the `elastic` library. Memory readings live in `src/stats/`, pressure events in `src/pressure/`, the launch watcher in `src/launches/` and the release bench in `src/bench/`. Unsafe FFI is confined to the `sys.rs` in each.

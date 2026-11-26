@@ -8,7 +8,7 @@ use std::{
 use elastic::{
     bench::{
         release::{self, Config, Mechanism},
-        serve,
+        serve, synth,
         warm::{self, Evict, HogSpec, Warm},
     },
     stats::{Bytes, PressureLevel, SystemMemory},
@@ -30,6 +30,8 @@ enum Bench {
     /// The Stage 2 predicate: serve every tensor of a model file through a budget, several
     /// times, and check the bytes and the file's pages in RAM.
     Serve(ServeArgs),
+    /// Write a synthetic 8B-shaped GGUF of a chosen size to disk without holding it in memory.
+    Synth(SynthArgs),
     /// Helper for `bench warm --hog`: holds and keeps writing anonymous memory until stdin
     /// closes.
     #[command(hide = true)]
@@ -103,11 +105,22 @@ struct ServeArgs {
     json: Option<PathBuf>,
 }
 
+#[derive(clap::Args)]
+struct SynthArgs {
+    /// Where to write the file. It must not exist.
+    #[arg(long, value_name = "PATH")]
+    out: PathBuf,
+    /// Approximate file size.
+    #[arg(long, value_name = "MiB", default_value_t = 6144)]
+    size: u64,
+}
+
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     match args.bench {
         Bench::Release(args) => run_release(args),
         Bench::Warm(args) => run_warm(args),
         Bench::Serve(args) => run_serve(args),
+        Bench::Synth(args) => run_synth(args),
         Bench::Hog { mib } => Ok(warm::hog(Bytes(mib << 20))?),
     }
 }
@@ -236,4 +249,10 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     } else {
         Err("the run did not show what its mode requires; see the table".into())
     }
+}
+
+fn run_synth(args: SynthArgs) -> Result<(), Box<dyn Error>> {
+    let report = synth::run(&args.out, Bytes(args.size << 20))?;
+    writeln!(io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
+    Ok(())
 }
