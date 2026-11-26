@@ -10,3 +10,7 @@ mach2 = "0.7.0"
 plist = "1.10.4"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+
+# tests/bench_prefetch.rs replays 7.7M accesses per run. Unoptimized it takes minutes, not 15 s.
+[profile.test]
+opt-level = 1
