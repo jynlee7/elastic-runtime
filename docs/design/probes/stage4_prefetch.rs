@@ -84,36 +84,49 @@ fn load(paths: &[String]) -> Models {
     Models { idx, base, specs }
 }
 
-fn chat(m: &Models, k: usize, seed: u64, requests: usize) -> Vec<TensorId> {
+/// An access sequence and the index where each sweep starts.
+#[derive(Default)]
+struct Trace {
+    seq: Vec<TensorId>,
+    starts: Vec<usize>,
+}
+impl Trace {
+    fn push(&mut self, sweep: Vec<TensorId>) {
+        self.starts.push(self.seq.len());
+        self.seq.extend(sweep);
+    }
+}
+
+fn chat(m: &Models, k: usize, seed: u64, requests: usize) -> Trace {
     let mut r = Rng(seed);
-    let mut out = vec![];
+    let mut out = Trace::default();
     for _ in 0..requests {
         let prompt = r.range(20, 1500);
         let ubatches = prompt.div_ceil(512);
         for u in 0..ubatches {
-            out.extend(sweep(&m.idx[k], m.base[k], u + 1 == ubatches));
+            out.push(sweep(&m.idx[k], m.base[k], u + 1 == ubatches));
         }
         for _ in 0..r.range(10, 120) {
-            out.extend(sweep(&m.idx[k], m.base[k], true));
+            out.push(sweep(&m.idx[k], m.base[k], true));
         }
     }
     out
 }
 
 /// qmd query: expansion on model 0, embedding on model 2, rerank on model 1.
-fn qmd(m: &Models, seed: u64, queries: usize) -> Vec<TensorId> {
+fn qmd(m: &Models, seed: u64, queries: usize) -> Trace {
     let mut r = Rng(seed);
-    let mut out = vec![];
+    let mut out = Trace::default();
     for _ in 0..queries {
-        out.extend(sweep(&m.idx[0], m.base[0], true));
+        out.push(sweep(&m.idx[0], m.base[0], true));
         for _ in 0..r.range(20, 80) {
-            out.extend(sweep(&m.idx[0], m.base[0], true));
+            out.push(sweep(&m.idx[0], m.base[0], true));
         }
         for _ in 0..r.range(1, 3) {
-            out.extend(sweep(&m.idx[2], m.base[2], true));
+            out.push(sweep(&m.idx[2], m.base[2], true));
         }
         for _ in 0..r.range(5, 20) {
-            out.extend(sweep(&m.idx[1], m.base[1], true));
+            out.push(sweep(&m.idx[1], m.base[1], true));
         }
     }
     out
@@ -189,9 +202,11 @@ impl Reuse {
     }
 }
 impl ResidencyPolicy for Reuse {
-    fn on_access(&mut self, id: TensorId, _: bool, at: Duration) {
-        let t = at.as_nanos() as u64;
-        self.now = t;
+    /// Time is this policy's own count of demand accesses, not `at`. The loader's `at` is wall
+    /// time and includes reads and pauses, so intervals in it would not match intervals in steps.
+    fn on_access(&mut self, id: TensorId, _: bool, _: Duration) {
+        self.now += 1;
+        let t = self.now;
         let i = id.index();
         if let Some(l) = self.last[i] {
             self.interval[i] = Some(t - l);
@@ -238,7 +253,7 @@ fn train_table(specs: &[TensorSpec], seq: &[TensorId], budget: u64, until: usize
     let n = specs.len();
     // Hits per tensor under Belady over the training prefix.
     let mut hits = vec![0u32; n];
-    let mut l2 = Residency::new(specs, budget, Box::new(Belady::new(seq, n)));
+    let mut l2 = Residency::new(specs, budget, Box::new(Belady::new(&seq[..until], n)));
     for (i, &id) in seq[..until].iter().enumerate() {
         let at = Duration::from_nanos(i as u64);
         match l2.admit(id, Intent::Pin, at) {
@@ -299,28 +314,32 @@ fn sim(policy: Box<dyn ResidencyPolicy>, specs: &[TensorSpec], seq: &[TensorId],
     s
 }
 
+/// Bytes of the distinct pages the trace touches. A page shared by two tensors counts once, as
+/// the ledger charges it once.
 fn working_set(specs: &[TensorSpec], seq: &[TensorId]) -> u64 {
     let mut seen = vec![false; specs.len()];
-    let mut b = 0;
+    let mut pages = std::collections::HashSet::new();
     for &t in seq {
-        if !seen[t.index()] {
-            seen[t.index()] = true;
-            let p = &specs[t.index()].pages;
-            b += (p.end - p.start) * PAGE_SIZE;
+        if !std::mem::replace(&mut seen[t.index()], true) {
+            pages.extend(specs[t.index()].pages.clone());
         }
     }
-    b
+    pages.len() as u64 * PAGE_SIZE
 }
 
-fn table(name: &str, m: &Models, seq: &[TensorId], sweeps: f64) {
+fn table(name: &str, m: &Models, t: &Trace) {
+    let seq = &t.seq[..];
     let ws = working_set(&m.specs, seq);
     let n = m.specs.len();
-    let score_from = seq.len() / 4;
-    println!("\n## {name}: {} accesses, {sweeps:.0} sweeps, working set {:.0} MB (scored from access {score_from})", seq.len(), ws as f64 / 1e6);
+    // Scoring starts at the first sweep boundary at or after a quarter of the accesses, so the
+    // scored window holds whole sweeps and MB/sweep divides by the sweeps it actually holds.
+    let first = t.starts.partition_point(|&s| s < seq.len() / 4);
+    let score_from = t.starts[first];
+    let scored_sweeps = (t.starts.len() - first) as f64;
+    println!("\n## {name}: {} accesses, {} sweeps, working set {:.0} MB (scored from access {score_from}, {scored_sweeps} sweeps)", seq.len(), t.starts.len(), ws as f64 / 1e6);
     println!("{:>6} {:<22} {:>8} {:>12} {:>12}", "budget", "policy", "hit", "MB read/sweep", "MB pref/swp");
     for pct in [25, 50, 75] {
         let budget = ws * pct / 100;
-        let scored_sweeps = sweeps * 0.75;
         let rows: Vec<(&str, Box<dyn ResidencyPolicy>)> = vec![
             ("lru", Box::new(Lru::without_prefetch())),
             ("lru+block", Box::new(Lru::new())),
@@ -350,11 +369,8 @@ fn table(name: &str, m: &Models, seq: &[TensorId], sweeps: f64) {
 fn proto() {
     let paths: Vec<String> = std::env::var("MODELS").unwrap().split(':').map(String::from).collect();
     let m = load(&paths);
-    let one_sweep = sweep(&m.idx[0], m.base[0], true).len() as f64;
-    let c = chat(&m, 0, 7, 6);
-    table("chat on qwen3-1.7B (seed 7)", &m, &c, c.len() as f64 / one_sweep);
-    let qs: u64 = std::env::var("QSEED").ok().and_then(|v| v.parse().ok()).unwrap_or(11); let q = qmd(&m, qs, 6);
-    table(&format!("qmd pipeline, shared budget (seed {qs})"), &m, &q, q.len() as f64 / one_sweep);
-    let rr = chat(&m, 1, 3, 6);
-    table("chat on qwen3-reranker-0.6B (seed 3)", &m, &rr, rr.len() as f64 / sweep(&m.idx[1], m.base[1], true).len() as f64);
+    table("chat on qwen3-1.7B (seed 7)", &m, &chat(&m, 0, 7, 6));
+    let qs: u64 = std::env::var("QSEED").ok().and_then(|v| v.parse().ok()).unwrap_or(11);
+    table(&format!("qmd pipeline, shared budget (seed {qs})"), &m, &qmd(&m, qs, 6));
+    table("chat on qwen3-reranker-0.6B (seed 3)", &m, &chat(&m, 1, 3, 6));
 }
