@@ -71,7 +71,8 @@ impl TraceEvent {
 pub struct TraceSink {
     events: Vec<TraceEvent>,
     writer: Option<BufWriter<Box<dyn Write + Send>>>,
-    /// The first write error, reported by [`TraceSink::flush`].
+    /// The first write error. It is never cleared: the sink stops recording and every
+    /// [`TraceSink::flush`] reports it.
     error: Option<io::Error>,
 }
 
@@ -118,12 +119,18 @@ impl TraceSink {
         }
     }
 
-    /// Writes buffered records out. Returns the first error a write hit since the sink was made.
+    /// Writes buffered records out. Once a write has failed, this returns that error on every
+    /// call and the sink records nothing more, so a trace never resumes after a gap.
     pub fn flush(&mut self) -> io::Result<()> {
-        if let Some(e) = self.error.take() {
-            return Err(e);
+        if self.error.is_none()
+            && let Some(writer) = &mut self.writer
+        {
+            self.error = writer.flush().err();
         }
-        self.writer.as_mut().map_or(Ok(()), Write::flush)
+        match &self.error {
+            Some(e) => Err(io::Error::new(e.kind(), e.to_string())),
+            None => Ok(()),
+        }
     }
 
     pub fn events(&self) -> &[TraceEvent] {
@@ -289,6 +296,27 @@ mod tests {
         assert!(
             written.iter().all(|e| e.at_ns != u64::MAX),
             "recording resumed after the failure"
+        );
+    }
+
+    #[test]
+    fn a_failed_flush_stays_failed() {
+        let writer = FullOnce {
+            failed: false,
+            kept: Arc::default(),
+        };
+        let mut sink = TraceSink::with_writer(writer);
+        sink.record(TraceEvent {
+            at_ns: 1,
+            tensor: TensorId(0),
+            kind: TraceKind::Hit,
+        });
+        let first = sink.flush();
+        assert_eq!(first.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        let second = sink.flush();
+        assert!(
+            second.is_err(),
+            "the flush after the failed one returned {second:?}"
         );
     }
 
