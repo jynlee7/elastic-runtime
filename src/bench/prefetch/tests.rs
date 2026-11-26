@@ -1,0 +1,197 @@
+//! The fixtures match the GGUF headers they were dumped from, and a seed fixes a trace whose
+//! sweeps have the shape a forward pass has. The fixture check skips when a model is not on
+//! this machine; the trace checks run on the committed fixtures alone.
+
+use std::path::PathBuf;
+
+use super::workload::{
+    Builder, EMBEDDING, EXPANSION, ModelTable, RERANKER, Sweeper, Trace, Workload, generate,
+};
+use super::*;
+
+const WORKLOADS: [Workload; 4] = [
+    Workload::Chat,
+    Workload::Rerank,
+    Workload::Qmd,
+    Workload::EmbedHeavy,
+];
+
+fn model_path(file: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+        .join(".cache/qmd/models")
+        .join(file)
+}
+
+#[test]
+fn fixtures_match_the_gguf_headers() {
+    for (file, tsv) in MODEL_FILES.iter().zip(MODEL_TSVS) {
+        let path = model_path(file);
+        if !path.exists() {
+            eprintln!("skipping: {} not present", path.display());
+            continue;
+        }
+        assert_eq!(dump_index(&path).unwrap(), tsv, "{file}");
+    }
+}
+
+#[test]
+fn fixtures_round_trip_through_tsv() {
+    for (model, tsv) in fixtures().iter().zip(MODEL_TSVS) {
+        assert_eq!(model.to_tsv(), tsv);
+    }
+}
+
+#[test]
+fn a_tensor_outside_the_execution_order_is_an_error() {
+    let tsv = format!("{}mystery.weight\t0\t1\n", MODEL_TSVS[RERANKER]);
+    assert!(ModelTable::from_tsv(&tsv).is_err());
+    assert!(ModelTable::from_tsv(&MODEL_TSVS[RERANKER].replace("qwen3", "llama")).is_err());
+}
+
+#[test]
+fn a_seed_fixes_the_trace_and_a_new_seed_changes_it() {
+    let models = fixtures();
+    for w in WORKLOADS {
+        let a = generate(&models, w, 7);
+        let b = generate(&models, w, 7);
+        let c = generate(&models, w, 8);
+        assert_eq!(a.accesses, b.accesses);
+        assert_eq!(a.working_set, b.working_set);
+        assert_ne!(a.accesses, c.accesses);
+    }
+}
+
+/// One forward pass found in a trace: the model it ran on and whether it read the head.
+#[derive(Debug, PartialEq)]
+struct Pass {
+    model: usize,
+    head: bool,
+}
+
+/// Split a trace into passes, asserting each has the shape of a forward pass: every block
+/// tensor once in block order, then either no head or every head tensor once. No pass reads
+/// `token_embd`.
+fn passes(models: &[ModelTable; 3], trace: &Trace) -> Vec<Pass> {
+    let mut starts = vec![];
+    let mut n = 0;
+    for m in models {
+        starts.push(n);
+        n += m.tensors().len();
+    }
+    let locate = |i: usize| {
+        let k = starts.iter().rposition(|&s| s <= i).unwrap();
+        (k, &models[k].tensors()[i - starts[k]].name)
+    };
+    let is_block = |name: &str| name.starts_with("blk.");
+
+    let ids: Vec<_> = trace.accesses.iter().map(|t| locate(t.index())).collect();
+    assert!(ids.iter().all(|(_, n)| *n != "token_embd.weight"));
+
+    let mut out = vec![];
+    let mut i = 0;
+    while i < ids.len() {
+        let k = ids[i].0;
+        let blocks: Vec<&String> = models[k]
+            .tensors()
+            .iter()
+            .map(|t| &t.name)
+            .filter(|n| is_block(n))
+            .collect();
+        let mut tensors = std::collections::BTreeSet::new();
+        let mut head_set = std::collections::BTreeSet::new();
+        let mut last_block = 0;
+        for &(kj, name) in &ids[i..i + blocks.len()] {
+            assert_eq!(kj, k, "a pass stays on one model");
+            let b: u32 = name.split('.').nth(1).unwrap().parse().unwrap();
+            assert!(b >= last_block, "blocks in order: {name}");
+            last_block = b;
+            assert!(tensors.insert(name), "{name} twice in a pass");
+        }
+        assert_eq!(tensors.len(), blocks.len());
+        i += blocks.len();
+        let head_start = i;
+        while i < ids.len() && ids[i].0 == k && !is_block(ids[i].1) {
+            assert!(head_set.insert(ids[i].1), "{} twice in a pass", ids[i].1);
+            i += 1;
+        }
+        let expected: std::collections::BTreeSet<&String> = models[k]
+            .tensors()
+            .iter()
+            .map(|t| &t.name)
+            .filter(|n| !is_block(n) && *n != "token_embd.weight")
+            .collect();
+        let head = i > head_start;
+        assert!(
+            !head || head_set == expected,
+            "a head is whole: {head_set:?}"
+        );
+        assert!(!head || ids[head_start].1 == "output_norm.weight");
+        out.push(Pass { model: k, head });
+    }
+    out
+}
+
+#[test]
+fn every_sweep_has_the_shape_of_a_forward_pass() {
+    let models = fixtures();
+    for w in WORKLOADS {
+        let trace = generate(&models, w, 7);
+        let ps = passes(&models, &trace);
+        assert_eq!(ps.len() as u64, trace.sweeps);
+    }
+}
+
+#[test]
+fn each_workload_runs_the_models_it_names() {
+    let models = fixtures();
+    let used = |w, k| {
+        passes(&models, &generate(&models, w, 7))
+            .iter()
+            .any(|p| p.model == k)
+    };
+    assert_eq!(
+        [EXPANSION, RERANKER, EMBEDDING].map(|k| used(Workload::Chat, k)),
+        [true, false, false]
+    );
+    assert_eq!(
+        [EXPANSION, RERANKER, EMBEDDING].map(|k| used(Workload::Rerank, k)),
+        [false, true, false]
+    );
+    assert_eq!(
+        [EXPANSION, RERANKER, EMBEDDING].map(|k| used(Workload::Qmd, k)),
+        [true, true, true]
+    );
+    assert_eq!(
+        [EXPANSION, RERANKER, EMBEDDING].map(|k| used(Workload::EmbedHeavy, k)),
+        [true, false, true]
+    );
+}
+
+#[test]
+fn only_the_last_prompt_ubatch_reads_the_head() {
+    let models = fixtures();
+    let m = Sweeper::new(&models[EXPANSION], 0);
+    let shape = |tokens| {
+        let mut b = Builder::default();
+        b.prompt(&m, tokens);
+        let trace = Trace {
+            specs: vec![],
+            accesses: b.accesses,
+            sweeps: b.sweeps,
+            working_set: 0,
+        };
+        let ps = passes(&models, &trace);
+        ps.iter().map(|p| p.head).collect::<Vec<_>>()
+    };
+    assert_eq!(shape(20), [true]);
+    assert_eq!(shape(512), [true]);
+    assert_eq!(shape(513), [false, true]);
+    assert_eq!(shape(1500), [false, false, true]);
+}
+
+#[test]
+fn the_chat_working_set_is_the_design_figure() {
+    let models = fixtures();
+    let mb = generate(&models, Workload::Chat, 7).working_set as f64 / 1e6;
+    assert!((1100.0..1115.0).contains(&mb), "{mb} MB, design says 1107");
+}
