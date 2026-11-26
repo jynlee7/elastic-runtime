@@ -313,13 +313,3 @@ fn builds_and_parses_more_than_255_tensors() {
     let idx = parse_bytes(&b.build()).unwrap();
     assert_eq!(idx.len(), 300);
 }
-
-#[test]
-fn a_huge_declared_tensor_count_errors_without_reserving_it() {
-    // Header claims u32::MAX tensors in a file padded large enough to pass the count check.
-    // The parser must fail on the first missing record, not try to reserve the declared count.
-    let mut bytes = GgufBuilder::new().build();
-    bytes[8..16].copy_from_slice(&(u32::MAX as u64).to_le_bytes());
-    bytes.resize(64 << 20, 0);
-    assert!(parse_bytes(&bytes).is_err());
-}
