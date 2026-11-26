@@ -4,5 +4,6 @@
 pub mod prefetch;
 pub mod release;
 pub mod serve;
-mod sys;
+pub mod synth;
+pub(crate) mod sys;
 pub mod warm;

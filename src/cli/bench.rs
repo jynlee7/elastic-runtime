@@ -9,7 +9,7 @@ use elastic::{
     bench::{
         prefetch,
         release::{self, Config, Mechanism},
-        serve,
+        serve, synth,
         warm::{self, Evict, HogSpec, Warm},
     },
     stats::{Bytes, PressureLevel, SystemMemory},
@@ -33,6 +33,8 @@ enum Bench {
     Serve(ServeArgs),
     /// The Stage 4 prefetch evaluation. For now it only writes a model's tensor table.
     Prefetch(PrefetchArgs),
+    /// Write a synthetic 8B-shaped GGUF of a chosen size to disk without holding it in memory.
+    Synth(SynthArgs),
     /// Helper for `bench warm --hog`: holds and keeps writing anonymous memory until stdin
     /// closes.
     #[command(hide = true)]
@@ -113,6 +115,16 @@ struct PrefetchArgs {
     dump_index: PathBuf,
 }
 
+#[derive(clap::Args)]
+struct SynthArgs {
+    /// Where to write the file. It must not exist.
+    #[arg(long, value_name = "PATH")]
+    out: PathBuf,
+    /// Approximate file size.
+    #[arg(long, value_name = "MiB", default_value_t = 6144)]
+    size: u64,
+}
+
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     match args.bench {
         Bench::Release(args) => run_release(args),
@@ -122,6 +134,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
             write!(io::stdout(), "{}", prefetch::dump_index(&args.dump_index)?)?;
             Ok(())
         }
+        Bench::Synth(args) => run_synth(args),
         Bench::Hog { mib } => Ok(warm::hog(Bytes(mib << 20))?),
     }
 }
@@ -250,4 +263,10 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     } else {
         Err("the run did not show what its mode requires; see the table".into())
     }
+}
+
+fn run_synth(args: SynthArgs) -> Result<(), Box<dyn Error>> {
+    let report = synth::run(&args.out, Bytes(args.size << 20))?;
+    writeln!(io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
+    Ok(())
 }
