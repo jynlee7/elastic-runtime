@@ -364,11 +364,13 @@ fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
     let loader = &loader;
     let (tx, rx) = mpsc::channel();
     thread::scope(|scope| {
-        let Admitted::Hit { rewarm } = loader.admit(id, Intent::Pin).unwrap() else {
-            panic!("the tensor is resident");
+        let Admitted::Hit {
+            rewarm: Some(rewarm),
+        } = loader.admit(id, Intent::Pin).unwrap()
+        else {
+            panic!("the tensor is resident and the get takes its stolen pages");
         };
         let guard = loader.guard(id);
-        assert!(!rewarm.is_empty(), "the get takes the stolen pages");
         scope.spawn(move || {
             let _guard = loader.get(id).unwrap();
             // Probe before reading any bytes: a read through the mapping would fault pages in.
@@ -380,11 +382,34 @@ fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
                  first get read them back"
             );
         }
-        for run in rewarm {
-            loader.read_pages(run).unwrap();
-        }
+        rewarm.run().unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), 0);
         drop(guard);
+    });
+}
+
+#[test]
+fn a_failed_rewarm_does_not_leave_later_gets_waiting_on_it() {
+    let fx = Fixture::new();
+    let loader = Arc::new(fx.open(BUDGET));
+    let late = fx.index.by_name("blk.13.ffn_up.weight").unwrap();
+    drop(loader.get(late).unwrap());
+    let first = (fx.index.get(late).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    loader.map.invalidate(first..first + MIB as usize).unwrap();
+    assert!(loader.audit().unwrap().stolen.0 >= MIB - PAGE_SIZE);
+    // Break the loader's contract on purpose, as `a_failed_read_uncharges_the_tensor_...` does:
+    // cut the file under it, so the `pread` of the stolen pages fails.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(fx.file.path())
+        .unwrap()
+        .set_len(fx.index.file_len().0 / 2)
+        .unwrap();
+    assert!(matches!(loader.get(late), Err(LoadError::Io(_))));
+    // The failed get must have ended its rewarm. Nothing is left to read, so this one is a plain
+    // hit.
+    within(Duration::from_secs(10), move || {
+        assert!(loader.get(late).is_ok());
     });
 }
 
