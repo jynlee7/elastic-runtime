@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 use elastic::bench::synth;
 use elastic::gguf::testutil::{GgufBuilder, model_8b_like, model_like};
 use elastic::gguf::{GgmlType, parse};
+use elastic::stats::Bytes;
 
 const MIB: u64 = 1 << 20;
 /// What the writer's footprint may grow by, whatever the file's size.
@@ -77,7 +78,9 @@ fn overlapping_tensors_and_existing_files_are_refused() {
     let file = Scratch::new("stream-refuse");
     let err = overlap.write_streaming(&file.0).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(!file.0.exists());
 
+    fs::write(&file.0, b"keep").unwrap();
     let err = small_model().write_streaming(&file.0).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
 }
@@ -123,6 +126,15 @@ fn a_320_mib_write_stays_under_the_footprint_limit() {
 fn a_6_gib_write_parses_back_under_the_footprint_limit() {
     let _serial = serial();
     let file = Scratch::new("stream-6gib");
-    let len = write_and_check(&model_8b_like(6 << 30), &file);
+    let len = write_and_check(&model_8b_like(6 << 30).unwrap(), &file);
     assert!(len > 5 << 30 && len < 7 << 30, "{len}");
+}
+
+#[test]
+fn synth_below_the_minimum_size_is_an_error_naming_it() {
+    let file = Scratch::new("synth-small");
+    let err = synth::run(&file.0, Bytes(320 * MIB)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(err.to_string().contains("minimum is"), "{err}");
+    assert!(!file.0.exists());
 }

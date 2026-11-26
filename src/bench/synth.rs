@@ -24,9 +24,11 @@ pub struct Report {
     pub elapsed_ms: u64,
 }
 
-/// Writes an 8B-like model of about `size` bytes to `path`, which must not exist.
+/// Writes an 8B-like model of about `size` bytes to `path`, which must not exist. A `size` below the smallest 8B-like model is an `InvalidInput` error
+/// that names the minimum.
 pub fn run(path: &Path, size: Bytes) -> io::Result<Report> {
-    let builder = model_8b_like(size.0);
+    let builder =
+        model_8b_like(size.0).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     write_measured(&builder, path)
 }
 

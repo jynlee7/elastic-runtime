@@ -191,35 +191,63 @@ impl GgufBuilder {
     /// Writes the file that `build` would return without holding its tensors in memory: one
     /// `CHUNK` buffer, and `F_NOCACHE` so the pages written do not stay resident. Tensors must
     /// be laid out in order without overlap, which `tensor` guarantees. Fails if `path` exists.
+    /// The layout is checked before the file is created, and a failed write removes the file
+    /// this call created, so a retry starts clean.
     pub fn write_streaming(&self, path: &Path) -> io::Result<()> {
-        let Layout {
-            header,
-            placed,
-            data_len,
-        } = self.layout();
-        let mut file = fs::OpenOptions::new()
+        self.write_streaming_through(path, |file| file)
+    }
+
+    /// `write_streaming`, writing through `wrap(file)`; tests wrap the file to make writes fail.
+    fn write_streaming_through<W: Write>(
+        &self,
+        path: &Path,
+        wrap: impl FnOnce(fs::File) -> W,
+    ) -> io::Result<()> {
+        let layout = self.layout();
+        self.check_no_overlap(&layout.placed)?;
+        let file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)?;
-        set_nocache(&file)?;
-        file.write_all(&header)?;
-        drop(header);
+        let written = set_nocache(&file).and_then(|()| self.stream(wrap(file), layout));
+        if written.is_err() {
+            let _ = fs::remove_file(path);
+        }
+        written
+    }
 
-        let mut buf = vec![0u8; CHUNK];
-        let mut written = 0u64;
-        for (i, (e, &offset)) in self.entries.iter().zip(&placed).enumerate() {
-            if offset < written {
+    fn check_no_overlap(&self, placed: &[u64]) -> io::Result<()> {
+        let mut end = 0u64;
+        for (e, &offset) in self.entries.iter().zip(placed) {
+            if offset < end {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!("tensor {} overlaps the one before it", e.name),
                 ));
             }
-            write_repeated(&mut file, &mut buf, 0, offset - written)?;
-            write_repeated(&mut file, &mut buf, fill_byte(i), e.len)?;
+            end = offset + e.len;
+        }
+        Ok(())
+    }
+
+    fn stream<W: Write>(&self, mut out: W, layout: Layout) -> io::Result<()> {
+        let Layout {
+            header,
+            placed,
+            data_len,
+        } = layout;
+        out.write_all(&header)?;
+        drop(header);
+
+        let mut buf = vec![0u8; CHUNK];
+        let mut written = 0u64;
+        for (i, (e, &offset)) in self.entries.iter().zip(&placed).enumerate() {
+            write_repeated(&mut out, &mut buf, 0, offset - written)?;
+            write_repeated(&mut out, &mut buf, fill_byte(i), e.len)?;
             written = offset + e.len;
         }
         debug_assert_eq!(written, data_len);
-        file.flush()
+        out.flush()
     }
 
     pub fn write_to(&self, path: &Path) -> io::Result<()> {
@@ -239,7 +267,7 @@ fn fill_byte(index: usize) -> u8 {
 }
 
 /// Writes `len` copies of `byte` through `buf`, refilling it only when its byte changes.
-fn write_repeated(file: &mut fs::File, buf: &mut [u8], byte: u8, mut len: u64) -> io::Result<()> {
+fn write_repeated(file: &mut impl Write, buf: &mut [u8], byte: u8, mut len: u64) -> io::Result<()> {
     if buf[0] != byte {
         buf.fill(byte);
     }
@@ -275,11 +303,9 @@ pub fn model_like(blocks: u32, hidden: u64, ffn: u64, vocab: u64) -> GgufBuilder
 
 /// An 8B-shaped model (32 blocks, hidden 4096, vocabulary 128256) whose feed-forward width is
 /// chosen so the file is within one width step of `size` bytes. A real 8B has width 14336 and is
-/// about 4.5 GiB, so larger sizes widen it.
-///
-/// # Panics
-/// If `size` leaves less than one width step for the feed-forward tensors.
-pub fn model_8b_like(size: u64) -> GgufBuilder {
+/// about 4.5 GiB, so larger sizes widen it. Fails if `size` leaves less than one width step for
+/// the feed-forward tensors.
+pub fn model_8b_like(size: u64) -> Result<GgufBuilder, TooSmall> {
     const BLOCKS: u32 = 32;
     const HIDDEN: u64 = 4096;
     const VOCAB: u64 = 128_256;
@@ -287,9 +313,31 @@ pub fn model_8b_like(size: u64) -> GgufBuilder {
     let fixed = model_like(BLOCKS, HIDDEN, 0, VOCAB).layout().data_len;
     let per_step = model_like(BLOCKS, HIDDEN, STEP, VOCAB).layout().data_len - fixed;
     let steps = size.saturating_sub(fixed) / per_step;
-    assert!(steps > 0, "{size} bytes is too small for an 8B-like model");
-    model_like(BLOCKS, HIDDEN, steps * STEP, VOCAB)
+    if steps == 0 {
+        return Err(TooSmall {
+            min: Bytes(fixed + per_step),
+        });
+    }
+    Ok(model_like(BLOCKS, HIDDEN, steps * STEP, VOCAB))
 }
+
+/// `model_8b_like` was asked for fewer bytes than the smallest model it can build.
+#[derive(Debug)]
+pub struct TooSmall {
+    pub min: Bytes,
+}
+
+impl std::fmt::Display for TooSmall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "too small for an 8B-like model; the minimum is {} MiB",
+            self.min.0.div_ceil(1 << 20)
+        )
+    }
+}
+
+impl std::error::Error for TooSmall {}
 
 /// A representative model: a few types, two blocks, and tensors outside any block.
 pub fn sample() -> GgufBuilder {
@@ -345,5 +393,84 @@ impl TempFile {
 impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails every write after `budget` bytes, as a full disk would.
+    struct FullDisk {
+        file: fs::File,
+        budget: usize,
+    }
+
+    impl Write for FullDisk {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.budget == 0 {
+                return Err(io::Error::other("no space left on device"));
+            }
+            let n = bytes.len().min(self.budget);
+            self.budget -= n;
+            self.file.write(&bytes[..n])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("elastic-{name}-{}.gguf", std::process::id()));
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn a_write_failure_removes_the_file_and_a_retry_succeeds() {
+        let model = GgufBuilder::new().tensor("a", GgmlType::F32, &[1024]);
+        let path = scratch("stream-full");
+        let err = model
+            .write_streaming_through(&path, |file| FullDisk { file, budget: 100 })
+            .unwrap_err();
+        assert_eq!(err.to_string(), "no space left on device");
+        assert!(!path.exists());
+
+        model.write_streaming(&path).unwrap();
+        assert!(fs::read(&path).unwrap() == model.build());
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn an_overlap_creates_no_file() {
+        let model = GgufBuilder::new()
+            .tensor("a", GgmlType::F32, &[64])
+            .tensor_at("b", GgmlType::F32, &[64], 8);
+        let path = scratch("stream-overlap");
+        let err = model.write_streaming(&path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_refused_existing_file_is_left_alone() {
+        let path = scratch("stream-exists");
+        fs::write(&path, b"keep").unwrap();
+        let err = GgufBuilder::new().write_streaming(&path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_size_below_the_minimum_names_the_minimum() {
+        let err = model_8b_like(320 << 20)
+            .err()
+            .expect("320 MiB is too small");
+        assert!(err.to_string().contains("minimum is"), "{err}");
+        let min = err.min;
+        assert!(model_8b_like(min.0).is_ok());
+        assert!(model_8b_like(min.0 - 1).is_err());
     }
 }
