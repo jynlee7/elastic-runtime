@@ -2,6 +2,9 @@
 
 The Stage 2 loader ([design](../design/stage2-loader.md)) rests on two facts. First, 8 MiB buffered `pread` calls warm a cold file faster than page faults. Second, `msync(MS_INVALIDATE)` on a read-only `MAP_SHARED` mapping returns the file's pages to the free list at once, and `MADV_DONTNEED` and `munmap` do not. This bench measures both, without and with a second process that holds memory. It ports the referee probe `docs/design/probes/warm_evict.c` to Rust.
 
+
+> **Correction (Greptile, #14).** The published runs time a warm path as `warm_ns + touch_ns`, leaving out the `mincore` residency check between them, which takes about 30–60 ms per GiB. `F_RDADVISE` readahead keeps working during that check, so its published rates may be optimistic by up to that much. `pread` is unaffected, because its reads complete before the call returns, and fault warming has no warm call. The code now times one continuous window (`warm_to_touch_ns`). The conclusions don't change: the bias only favours `F_RDADVISE`, which is rejected.
+
 ## Verdict
 
 | run | `MS_INVALIDATE` frees ≥ 90% at 0 ms (need 4 of 5) | `pread`, then touch, median GiB/s (need ≥ 1.2) |

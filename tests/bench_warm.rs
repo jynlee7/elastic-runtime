@@ -3,7 +3,7 @@
 //! hardware.
 
 use elastic::bench::warm::{self, Config, Evict, HogSpec, Warm};
-use elastic::stats::Bytes;
+use elastic::stats::{Bytes, PressureLevel};
 
 const SIZE: u64 = 16 << 20;
 const HOG: u64 = 32 << 20;
@@ -43,6 +43,20 @@ fn every_warm_path_and_eviction_runs_and_behaves() {
             t.hog_footprint.unwrap().0 >= HOG,
             "the hog holds its memory: {what}"
         );
+        let resident = t.after.map(|p| p.resident);
+        // Holds at any pressure: pages can only leave the cache, never come back unasked.
+        if t.evict == Evict::MsInvalidate {
+            assert_eq!(resident, [0; 3], "{what} drops the file's pages");
+        }
+        // Under pressure other processes may legitimately take this trial's pages, so the
+        // "stays resident" and "no disk faults" checks only run when pressure stayed normal.
+        let calm = std::iter::once(t.before_evict.pressure)
+            .chain(t.after.iter().map(|p| p.system.pressure))
+            .all(|p| p == PressureLevel::Normal);
+        if !calm {
+            eprintln!("{what}: pressure was not normal; residency checks skipped");
+            continue;
+        }
         assert_eq!(
             t.resident_after_touch, pages,
             "the touch leaves every page resident: {what}"
@@ -58,15 +72,10 @@ fn every_warm_path_and_eviction_runs_and_behaves() {
             }
             Warm::Rdadvise => {}
         }
-        let resident = t.after.map(|p| p.resident);
-        match t.evict {
-            Evict::None | Evict::Dontneed | Evict::Munmap => {
-                assert_eq!(resident, [pages; 3], "{what} leaves the file cached")
-            }
-            Evict::MsInvalidate => {
-                assert_eq!(resident, [0; 3], "{what} drops the file's pages")
-            }
+        if t.evict != Evict::MsInvalidate {
+            assert_eq!(resident, [pages; 3], "{what} leaves the file cached");
         }
+        assert!(t.warm_to_touch_ns >= t.warm_ns + t.touch_ns, "{what}");
     }
 
     let markdown = report.to_markdown();

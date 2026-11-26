@@ -113,6 +113,10 @@ pub struct Trial {
     pub resident_before_touch: u64,
     /// Reading and checking one word per page through the mapping.
     pub touch_ns: u64,
+    /// One continuous window from the first warm call to the end of the touch, including the
+    /// residency check between them. Asynchronous readahead (`F_RDADVISE`) keeps working during
+    /// that check, so `warm_ns + touch_ns` alone would give it free time.
+    pub warm_to_touch_ns: u64,
     pub touch_faults: Faults,
     pub resident_after_touch: u64,
     /// The `mincore` call that read `resident_after_touch`, over the whole mapping.
@@ -125,9 +129,9 @@ pub struct Trial {
 }
 
 impl Trial {
-    /// Warm calls plus touch, over the file size.
+    /// File size over the continuous warm-to-touch window.
     pub fn warm_gib_per_s(&self) -> f64 {
-        gib_per_s(self.size, self.warm_ns + self.touch_ns)
+        gib_per_s(self.size, self.warm_to_touch_ns)
     }
 
     /// Change in free pages from just before the eviction call to `after[at]`, in MiB.
@@ -426,6 +430,7 @@ impl TrialSpec {
             .transpose()?;
         let map = FileMap::map(file, len)?;
         let mut buf = vec![0u8; CHUNK];
+        let window = std::time::Instant::now();
         let (warm_ns, warmed) = timed(|| match self.warm {
             Warm::Fault => Ok(()),
             Warm::Pread => pread_all(file, len, &mut buf),
@@ -435,6 +440,7 @@ impl TrialSpec {
         let resident_before_touch = map.resident_pages(ps)? as u64;
         let (touch_ns, touch_faults, correct) =
             pass(|| check_pages(&map, self.page_size, self.seed));
+        let warm_to_touch_ns = u64::try_from(window.elapsed().as_nanos()).unwrap_or(u64::MAX);
         if correct != pages {
             return Err(io::Error::other(format!(
                 "file read back {correct} of {pages} pages correctly"
@@ -471,6 +477,7 @@ impl TrialSpec {
             warm_ns,
             resident_before_touch,
             touch_ns,
+            warm_to_touch_ns,
             touch_faults,
             resident_after_touch,
             mincore_ns,
@@ -731,6 +738,7 @@ mod tests {
             warm_ns: 0,
             resident_before_touch: 0,
             touch_ns,
+            warm_to_touch_ns: touch_ns,
             touch_faults: Faults::default(),
             resident_after_touch: 65536,
             mincore_ns: 0,
