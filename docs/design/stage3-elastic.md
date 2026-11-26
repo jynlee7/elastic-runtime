@@ -313,6 +313,9 @@ pub struct HoldStats {
 	pub hash_mismatches: u64,
 	/// Every `get` error, `Pinned` included.
 	pub get_errors: u64,
+	/// `TooLarge` refusals of a tensor that fit the budget when the pass chose it, because a
+	/// shrink landed before its `get`. Not in `get_errors`.
+	pub too_large_after_shrink: u64,
 	pub reread: Bytes,
 }
 ```
@@ -362,7 +365,7 @@ The session passes when all of these hold:
 - In every main run, `t_shrunk < t_window` and `met_deadline` is true.
 - In every main run, the watcher saw the launch within 250 ms of Chess's process start.
 - In every main run, the budget is back to full within `grace + 0.5 s` of `t_exit`, and `warming` ends within 120 s.
-- In every run, the last `hold` line shows 0 `hash_mismatches` and 0 `get_errors`. A `Pinned` error counts as an error. A run fails if its events file lacks the final `hold` line, the launch or quit `app` line, or, in a main run, the shrink or grow `ResizeRecord`.
+- In every run, the last `hold` line shows 0 `hash_mismatches` and 0 `get_errors`. A `Pinned` error counts as an error. A `TooLarge` after a shrink does not: the client read the budget, the shrink landed, and its `get` of a tensor larger than the floor was refused. No client can prevent that race, so the `hold` line counts it as `too_large_after_shrink` and the bench reports it. A `TooLarge` at a steady budget is still a `get_error`. Unit 3 made the same change to its resize gate. A run fails if its events file lacks the final `hold` line, the launch or quit `app` line, or, in a main run, the shrink or grow `ResizeRecord`.
 - After each shrink, the bench's `mincore` of the file reads at most `floor + still_pinned + 2 MiB`, the stage 2 read-ahead slack.
 
 A control run differs from a main run only by `--paused`. In a control run, Chess launches, the controller logs the game but keeps the target at `full`, the hold client keeps re-reading the pages that the game's allocation takes, and swap grows. The probe's control runs show the expected pattern: 52–65 MiB free at the allocation start, 298–1113 MiB of swap growth, and 1.5–2.2 GiB re-read by the holder during the allocation.
