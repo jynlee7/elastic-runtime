@@ -115,6 +115,8 @@ pub struct Trial {
     pub touch_ns: u64,
     pub touch_faults: Faults,
     pub resident_after_touch: u64,
+    /// The `mincore` call that read `resident_after_touch`, over the whole mapping.
+    pub mincore_ns: u64,
     /// Just before the eviction call.
     pub before_evict: SystemMemory,
     pub evict_ns: u64,
@@ -165,6 +167,7 @@ pub struct WarmSummary {
     pub resident_before_touch: Stat,
     pub touch_major_faults_per_page: Stat,
     pub resident_after_touch: Stat,
+    pub mincore_us: Stat,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -363,6 +366,7 @@ fn warm_summary(warm: Warm, trials: Vec<&Trial>) -> Option<WarmSummary> {
         resident_before_touch: stat(&|t| t.fraction(t.resident_before_touch))?,
         touch_major_faults_per_page: stat(&|t| t.fraction(t.touch_faults.major))?,
         resident_after_touch: stat(&|t| t.fraction(t.resident_after_touch))?,
+        mincore_us: stat(&|t| t.mincore_ns as f64 / 1e3)?,
     })
 }
 
@@ -436,7 +440,8 @@ impl TrialSpec {
                 "file read back {correct} of {pages} pages correctly"
             )));
         }
-        let resident_after_touch = map.resident_pages(ps)? as u64;
+        let (mincore_ns, resident_after_touch) = timed(|| map.resident_pages(ps));
+        let resident_after_touch = resident_after_touch? as u64;
         let before_evict = SystemMemory::read()?;
         let (kept, evict_ns, now, settled) = release::release(
             || match self.evict {
@@ -468,6 +473,7 @@ impl TrialSpec {
             touch_ns,
             touch_faults,
             resident_after_touch,
+            mincore_ns,
             before_evict,
             evict_ns,
             after: [now, at_100, at_500],
@@ -644,12 +650,12 @@ impl Report {
         ));
         out.push_str(
             "\nWarm paths. Cells are median (min–max). GiB/s covers the warm calls and the touch.\n\n\
-             | warm | trials | warm calls ms | touch ms | GiB/s | resident before touch | major faults/page in touch | resident after touch |\n\
-             |---|---|---|---|---|---|---|---|\n",
+             | warm | trials | warm calls ms | touch ms | GiB/s | resident before touch | major faults/page in touch | resident after touch | mincore of the file µs |\n\
+             |---|---|---|---|---|---|---|---|---|\n",
         );
         for s in &self.warm_summaries {
             out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 s.warm.name(),
                 s.trials,
                 s.warm_call_ms.cell(0),
@@ -658,6 +664,7 @@ impl Report {
                 s.resident_before_touch.cell(2),
                 s.touch_major_faults_per_page.cell(2),
                 s.resident_after_touch.cell(2),
+                s.mincore_us.cell(0),
             ));
         }
         let ms: Vec<String> = SETTLE.iter().map(|d| d.as_millis().to_string()).collect();
@@ -726,6 +733,7 @@ mod tests {
             touch_ns,
             touch_faults: Faults::default(),
             resident_after_touch: 65536,
+            mincore_ns: 0,
             before_evict: before,
             evict_ns: 0,
             after: [point; 3],
