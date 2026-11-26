@@ -138,7 +138,7 @@ impl Controller {
         Step { resize, wake_at }
     }
 
-    /// The running games, first launched first.
+    /// The running games, in the order of the latest `AppsChanged::running` snapshot.
     pub fn games(&self) -> &[App] {
         &self.games
     }
