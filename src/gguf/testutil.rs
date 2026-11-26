@@ -1,0 +1,199 @@
+//! A writer for synthetic GGUF v3 files, for this module's tests and later PRs' tests.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::{fs, io};
+
+use super::GgmlType;
+
+struct Entry {
+    name: String,
+    type_id: u32,
+    dims: Vec<u64>,
+    /// Offset from the data start; laid out after the previous tensor when `None`.
+    offset: Option<u64>,
+    len: u64,
+}
+
+/// Builds a GGUF v3 file in memory. Tensor bytes are filled with the tensor's index plus one,
+/// so tests can tell the tensors apart.
+pub struct GgufBuilder {
+    alignment: u32,
+    architecture: Option<String>,
+    entries: Vec<Entry>,
+}
+
+impl Default for GgufBuilder {
+    fn default() -> Self {
+        Self {
+            alignment: 32,
+            architecture: Some("llama".into()),
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl GgufBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn alignment(mut self, alignment: u32) -> Self {
+        self.alignment = alignment;
+        self
+    }
+
+    pub fn architecture(mut self, arch: Option<&str>) -> Self {
+        self.architecture = arch.map(str::to_owned);
+        self
+    }
+
+    /// Append a tensor after the previous one.
+    pub fn tensor(mut self, name: &str, dtype: GgmlType, dims: &[u64]) -> Self {
+        let len = dtype.tensor_bytes(dims).expect("dims must suit the type");
+        self.entries.push(Entry {
+            name: name.into(),
+            type_id: dtype.id(),
+            dims: dims.to_vec(),
+            offset: None,
+            len,
+        });
+        self
+    }
+
+    /// Append a tensor at an explicit offset from the data start, to build overlaps.
+    pub fn tensor_at(mut self, name: &str, dtype: GgmlType, dims: &[u64], offset: u64) -> Self {
+        self = self.tensor(name, dtype, dims);
+        self.entries.last_mut().expect("just pushed").offset = Some(offset);
+        self
+    }
+
+    /// Append a tensor with a raw type id, to build files with unknown types.
+    pub fn tensor_raw_type(mut self, name: &str, type_id: u32, dims: &[u64]) -> Self {
+        self.entries.push(Entry {
+            name: name.into(),
+            type_id,
+            dims: dims.to_vec(),
+            offset: None,
+            len: 0,
+        });
+        self
+    }
+
+    pub fn build(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"GGUF");
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&(self.entries.len() as u64).to_le_bytes());
+        let mut kv_count = 4u64; // alignment, flag, tokens, scores
+        if self.architecture.is_some() {
+            kv_count += 1;
+        }
+        out.extend_from_slice(&kv_count.to_le_bytes());
+
+        // Metadata of several shapes so skipping by type is exercised.
+        if let Some(arch) = &self.architecture {
+            put_str(&mut out, "general.architecture");
+            out.extend_from_slice(&8u32.to_le_bytes());
+            put_str(&mut out, arch);
+        }
+        put_str(&mut out, "general.alignment");
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&self.alignment.to_le_bytes());
+        put_str(&mut out, "synth.flag");
+        out.extend_from_slice(&7u32.to_le_bytes());
+        out.push(1);
+        put_str(&mut out, "synth.tokens");
+        out.extend_from_slice(&9u32.to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&3u64.to_le_bytes());
+        for tok in ["<s>", "</s>", "hello"] {
+            put_str(&mut out, tok);
+        }
+        put_str(&mut out, "synth.scores");
+        out.extend_from_slice(&9u32.to_le_bytes());
+        out.extend_from_slice(&6u32.to_le_bytes());
+        out.extend_from_slice(&2u64.to_le_bytes());
+        out.extend_from_slice(&1.5f32.to_le_bytes());
+        out.extend_from_slice(&2.5f32.to_le_bytes());
+
+        let alignment = u64::from(self.alignment).max(1);
+        let mut next = 0u64;
+        let mut placed = Vec::new();
+        for e in &self.entries {
+            let offset = e.offset.unwrap_or(next);
+            placed.push(offset);
+            next = (offset + e.len).next_multiple_of(alignment);
+            put_str(&mut out, &e.name);
+            out.extend_from_slice(&(e.dims.len() as u32).to_le_bytes());
+            for d in &e.dims {
+                out.extend_from_slice(&d.to_le_bytes());
+            }
+            out.extend_from_slice(&e.type_id.to_le_bytes());
+            out.extend_from_slice(&offset.to_le_bytes());
+        }
+
+        let data_start = (out.len() as u64).next_multiple_of(alignment);
+        out.resize(data_start as usize, 0);
+        let data_end = self
+            .entries
+            .iter()
+            .zip(&placed)
+            .map(|(e, o)| o + e.len)
+            .max()
+            .unwrap_or(0);
+        out.resize((data_start + data_end) as usize, 0);
+        for (i, (e, o)) in self.entries.iter().zip(&placed).enumerate() {
+            let start = (data_start + o) as usize;
+            out[start..start + e.len as usize].fill(i as u8 + 1);
+        }
+        out
+    }
+
+    pub fn write_to(&self, path: &Path) -> io::Result<()> {
+        fs::write(path, self.build())
+    }
+}
+
+/// A representative model: a few types, two blocks, and tensors outside any block.
+pub fn sample() -> GgufBuilder {
+    GgufBuilder::new()
+        .tensor("token_embd.weight", GgmlType::Q8_0, &[64, 8])
+        .tensor("blk.0.attn_norm.weight", GgmlType::F32, &[64])
+        .tensor("blk.0.attn_q.weight", GgmlType::Q4K, &[256, 4])
+        .tensor("blk.1.attn_norm.weight", GgmlType::F16, &[64])
+        .tensor("blk.1.attn_q.weight", GgmlType::Q6K, &[256, 2])
+        .tensor("output_norm.weight", GgmlType::Bf16, &[64])
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u64).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+/// A file in the system temp dir, removed on drop.
+pub struct TempFile(PathBuf);
+
+impl TempFile {
+    pub fn with_bytes(bytes: &[u8]) -> io::Result<Self> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "elastic-gguf-{}-{}.gguf",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        fs::write(&path, bytes)?;
+        Ok(Self(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
