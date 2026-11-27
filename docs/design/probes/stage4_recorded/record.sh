@@ -1,7 +1,7 @@
 #!/bin/sh
 # Rebuild src/bench/prefetch/recorded/ from the qmd models in ~/.cache/qmd/models.
 # Usage: docs/design/probes/stage4_recorded/record.sh <llama.cpp checkout dir>
-# The checkout is cloned and patched if it does not exist. Run from the repository root.
+# The checkout is cloned if it does not exist and patched if the patch is not applied. Run from the repository root.
 # The models run one after another, on the CPU backend.
 set -eu
 src=$1
@@ -13,9 +13,12 @@ commit=9fa7a33cbbba2400eeb773a475038bc49e4dbe16
 if [ ! -d "$src" ]; then
 	git clone https://github.com/ggml-org/llama.cpp "$src"
 	git -C "$src" checkout "$commit"
-	git -C "$src" apply "$here/eval-callback.patch"
 fi
 test "$(git -C "$src" rev-parse HEAD)" = "$commit"
+# Apply the patch unless it is already applied.
+if ! git -C "$src" apply --reverse --check "$here/eval-callback.patch" 2>/dev/null; then
+	git -C "$src" apply "$here/eval-callback.patch"
+fi
 cmake -S "$src" -B "$src/build" -DGGML_METAL=OFF -DLLAMA_CURL=OFF
 cmake --build "$src/build" --target llama-eval-callback -j4
 
