@@ -33,6 +33,7 @@ use crate::loader::{
 };
 use crate::stats::{Bytes, SystemMemory, self_footprint};
 
+pub mod freeze;
 pub mod hot;
 
 const MIB: u64 = 1 << 20;
@@ -73,6 +74,18 @@ pub enum Warm {
     /// Control: no read, so the guard's reads fault the pages in. The throughput and major-fault
     /// bounds must both fail, or they would hold without the `pread` path.
     Fault,
+}
+
+/// When a cold admission evicts its victims, in the resize run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Order {
+    /// The loader as built: the victims leave RAM before the tensor's read starts.
+    EvictFirst,
+    /// Control: read the tensor, then evict the victims. RAM exceeds the budget by the victims
+    /// while the read runs and is back under it before the `get` returns, so the frozen bound
+    /// must fail and the quiescent one may hold.
+    ReadFirst,
 }
 
 /// Whether the run did what its modes exist to show. The loader as built must pass every
@@ -451,6 +464,7 @@ pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result
             Warm::Pread => loader::Warm::Pread,
             Warm::Fault => loader::Warm::Fault,
         },
+        ..Paths::default()
     };
     let footprint_before = self_footprint()?;
     let loader = Loader::open_with(

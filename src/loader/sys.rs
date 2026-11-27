@@ -154,7 +154,29 @@ impl Mapping {
 
     /// How many of the mapping's pages `mincore` reports resident.
     pub fn resident_pages(&self) -> io::Result<usize> {
-        Ok(self.incore(0..self.len)?.into_iter().filter(|&p| p).count())
+        self.resident_pages_into(&mut vec![0; self.len.div_ceil(page_size())])
+    }
+
+    /// [`Mapping::resident_pages`] into a caller's buffer of one byte per page, so it allocates
+    /// nothing. A bench that has suspended threads which may hold the allocator's lock needs that.
+    pub fn resident_pages_into(&self, flags: &mut [libc::c_char]) -> io::Result<usize> {
+        assert_eq!(
+            flags.len(),
+            self.len.div_ceil(page_size()),
+            "one flag per page"
+        );
+        if self.len == 0 {
+            return Ok(0);
+        }
+        // SAFETY: the whole mapping, with one byte per page of it, as mincore requires.
+        let rc = unsafe { libc::mincore(self.addr.as_ptr().cast(), self.len, flags.as_mut_ptr()) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(flags
+            .iter()
+            .filter(|&&v| i32::from(v) & libc::MINCORE_INCORE != 0)
+            .count())
     }
 
     /// Unmaps now and reports the result, instead of on drop.

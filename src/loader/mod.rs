@@ -129,12 +129,26 @@ pub enum Warm {
     Fault,
 }
 
+/// When a cold admission evicts its victims. Only [`Loader::open_with`] picks one, for the bench
+/// controls.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    /// The victims leave RAM before the tensor's read starts.
+    #[default]
+    EvictFirst,
+    /// The tensor is read first, so its pages and the victims' share RAM until the eviction
+    /// ends. A control, which must break the budget transiently and nowhere else.
+    ReadFirst,
+}
+
 /// The eviction and warm paths of a [`Loader`]. The default is the design's.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Paths {
     pub evict: Evict,
     pub warm: Warm,
+    pub order: Order,
 }
 
 #[derive(Debug)]
@@ -232,6 +246,10 @@ impl std::error::Error for LoadError {
 /// The outcome of [`Loader::set_budget`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resize {
+    /// Bytes charged when the call took the lock, before it lowered the budget. Until the
+    /// invalidations finish, RAM stays under this plus any invalidations other threads had in
+    /// flight then (see the module docs).
+    pub charged_before: Bytes,
     /// Bytes charged once the shrink's invalidations finished.
     pub charged_after: Bytes,
     /// How far `charged_after` still exceeds the new budget: pinned and warming bytes, each
@@ -386,15 +404,21 @@ impl Loader {
         let started = Instant::now();
         let (resize, invalidation) = {
             let mut st = self.lock();
+            let charged_before = st.ledger.usage().charged;
             let mut resize = st.ledger.set_budget(budget.0.0, self.now());
             let runs = std::mem::take(&mut resize.invalidate);
-            (resize, self.begin_invalidation(&mut st, runs))
+            (
+                (charged_before, resize),
+                self.begin_invalidation(&mut st, runs),
+            )
         };
+        let (charged_before, resize) = resize;
         if let Some(invalidation) = invalidation {
             invalidation.run()?;
         }
         let met_deadline = self.wait_for_invalidations(deadline);
         Ok(Resize {
+            charged_before: Bytes(charged_before),
             charged_after: Bytes(resize.charged_after),
             still_pinned: Bytes(resize.still_pinned),
             met_deadline,
@@ -480,6 +504,22 @@ impl Loader {
         Ok(Bytes(
             (self.map.resident_pages()? * sys::page_size()) as u64,
         ))
+    }
+
+    /// [`Loader::resident_bytes`] into a buffer from [`Loader::scan_buffer`], allocating nothing
+    /// and taking no lock, so a bench can call it while the threads that use the loader are
+    /// suspended.
+    #[doc(hidden)]
+    pub fn resident_bytes_into(&self, flags: &mut [libc::c_char]) -> io::Result<Bytes> {
+        Ok(Bytes(
+            (self.map.resident_pages_into(flags)? * sys::page_size()) as u64,
+        ))
+    }
+
+    /// A buffer of one flag per page of the file, for [`Loader::resident_bytes_into`].
+    #[doc(hidden)]
+    pub fn scan_buffer(&self) -> Vec<libc::c_char> {
+        vec![0; self.map.len().div_ceil(sys::page_size())]
     }
 
     /// Bytes of stolen pages that `get`s read back with `pread` since open. No syscalls.
@@ -760,10 +800,16 @@ impl<'l> Reading<'l> {
     /// guard.
     fn finish(mut self) -> Result<Option<TensorGuard<'l>>, LoadError> {
         let loader = self.loader;
-        if let Some(evict) = self.evict.take() {
+        let evict = self.evict.take();
+        if loader.paths.order == Order::ReadFirst {
+            loader.read_pages(self.warm)?;
+        }
+        if let Some(evict) = evict {
             evict.run()?;
         }
-        loader.read_pages(self.warm)?;
+        if loader.paths.order == Order::EvictFirst {
+            loader.read_pages(self.warm)?;
+        }
         let late = {
             let mut st = loader.lock();
             let runs = st.ledger.warmed(self.id, loader.now());
