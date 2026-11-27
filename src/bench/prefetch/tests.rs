@@ -221,6 +221,61 @@ fn only_the_last_prompt_ubatch_reads_the_head() {
     assert_eq!(shape(1500), [false, false, true]);
 }
 
+/// What a patched `llama-eval-callback` read on each of [`MODEL_FILES`]: one prompt ubatch, then
+/// one decode step. `docs/design/probes/stage4_recorded/` has the patch and the reducer.
+const RECORDED: [&str; 3] = [
+    include_str!("recorded/query-expansion-1.7b-q4_k_m.txt"),
+    include_str!("recorded/qwen3-reranker-0.6b-q8_0.txt"),
+    include_str!("recorded/embeddinggemma-300m-q8_0.txt"),
+];
+
+/// The weight names after each `# pass <name>` line of a recorded fixture.
+fn recorded_passes(txt: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = vec![];
+    for line in txt.lines() {
+        if let Some(name) = line.strip_prefix("# pass ") {
+            out.push((name, vec![]));
+        } else if !line.starts_with('#') {
+            out.last_mut().expect("a pass header first").1.push(line);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_sweep_reads_weights_in_the_order_llama_cpp_was_recorded_reading_them() {
+    let models = fixtures();
+    for (k, txt) in RECORDED.iter().enumerate() {
+        let m = Sweeper::new(&models[k], 0);
+        let mut prompt = Builder::default();
+        prompt.prompt(&m, 8);
+        let mut decode = Builder::default();
+        decode.decode(&m, 1);
+        let generated = [("prompt", prompt), ("decode", decode)].map(|(pass, b)| {
+            let names: Vec<&str> = b
+                .accesses
+                .iter()
+                .map(|t| models[k].tensors()[t.index()].name.as_str())
+                .collect();
+            (pass, names)
+        });
+        let recorded = recorded_passes(txt);
+        assert_eq!(recorded.len(), generated.len(), "{}", MODEL_FILES[k]);
+        for ((pass, want), (gpass, got)) in recorded.iter().zip(&generated) {
+            assert_eq!(pass, gpass);
+            let i = (0..want.len().max(got.len())).find(|&i| want.get(i) != got.get(i));
+            assert!(
+                i.is_none(),
+                "{} {pass} pass: access {} is {:?}, llama.cpp read {:?}",
+                MODEL_FILES[k],
+                i.unwrap_or(0),
+                i.and_then(|i| got.get(i)),
+                i.and_then(|i| want.get(i)),
+            );
+        }
+    }
+}
+
 #[test]
 fn the_chat_working_set_is_the_design_figure() {
     let models = fixtures();

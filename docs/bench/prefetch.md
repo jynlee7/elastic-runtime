@@ -4,6 +4,8 @@ Stage 4 is done when "a small predictor beats LRU-only residency on hit rate for
 
 **Verdict: met. Stage 4 is ticked.** On the first run of the held-out traces, `ReuseInterval` passed every item of the bar on all 5 traces at all 3 budgets. No item was changed, and `DEAD_AFTER` stayed at 2, after that run. The control, with `Lru` in the predictor's seat, failed the check on all 15 rows.
 
+The generator first used a block order inferred from llama.cpp's source. #37 recorded the real order with `llama-eval-callback` on all three models, and the order inside a block differed on both architectures (design, section 9, unit 3). The generator now uses the recorded order. The held-out traces were run again with no bar item changed, and every item still passed on all 15 rows. The table below is that run. Against the first run, the predictor's hit rate moved by at most 0.007 and its bytes by at most 3.5 MB per sweep. MRU moved the most, by 0.027 on `qmd` seed 1002 at 50%.
+
 ## Results
 
 Each cell is hit rate / MB read per sweep, on the scored window. A star marks a hit rate made of synchronous prefetches. The fails column lists the bar items that the row fails. `prefetch.json` holds the same rows.
@@ -11,34 +13,34 @@ Each cell is hit rate / MB read per sweep, on the scored window. A star marks a 
 | trace | budget | scored sweeps | LRU | LRU + block | MRU | ReuseInterval | Belady (reference) | fails |
 |---|---|---|---|---|---|---|---|---|
 | chat, seed 1000 (1101 MB) | 25% | 405 | 0.000 / 1104.0 | 0.903* / 1104.0 | 0.032 / 1000.7 | 0.031 / 1002.6 | 0.033 / 1000.0 | none |
-| chat, seed 1000 (1101 MB) | 50% | 405 | 0.000 / 1104.0 | 0.903* / 1104.0 | 0.335 / 573.4 | 0.335 / 572.2 | 0.338 / 570.3 | none |
-| chat, seed 1000 (1101 MB) | 75% | 405 | 0.000 / 1104.0 | 0.903* / 1104.0 | 0.658 / 290.1 | 0.658 / 287.5 | 0.661 / 284.9 | none |
-| rerank, seed 1001 (468 MB) | 25% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.238 / 358.7 | 0.238 / 358.6 | 0.238 / 358.7 | none |
-| rerank, seed 1001 (468 MB) | 50% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.495 / 238.3 | 0.495 / 238.2 | 0.495 / 238.3 | none |
-| rerank, seed 1001 (468 MB) | 75% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.745 / 119.5 | 0.745 / 119.5 | 0.745 / 119.5 | none |
-| qmd, seed 1002 (1683 MB) | 25% | 272 | 0.022 / 901.0 | 0.906* / 901.0 | 0.077 / 788.4 | 0.339 / 537.2 | 0.364 / 526.5 | none |
-| qmd, seed 1002 (1683 MB) | 50% | 272 | 0.261 / 787.9 | 0.929* / 787.9 | 0.424 / 459.6 | 0.717 / 221.4 | 0.736 / 207.2 | none |
-| qmd, seed 1002 (1683 MB) | 75% | 272 | 0.948 / 27.1 | 0.995* / 27.1 | 0.769 / 108.4 | 0.955 / 22.0 | 0.969 / 12.5 | none |
-| qmd, seed 1003 (1683 MB) | 25% | 314 | 0.010 / 959.2 | 0.904* / 959.2 | 0.058 / 843.5 | 0.295 / 585.8 | 0.310 / 577.6 | none |
-| qmd, seed 1003 (1683 MB) | 50% | 314 | 0.185 / 876.3 | 0.921* / 876.3 | 0.411 / 451.1 | 0.700 / 237.1 | 0.713 / 225.7 | none |
-| qmd, seed 1003 (1683 MB) | 75% | 314 | 0.955 / 23.5 | 0.996* / 23.5 | 0.829 / 80.3 | 0.960 / 20.1 | 0.973 / 10.8 | none |
-| embed-heavy, seed 1004 (1215 MB) | 25% | 197 | 0.052 / 1042.7 | 0.908* / 1042.7 | 0.037 / 918.7 | 0.107 / 855.8 | 0.109 / 852.9 | none |
-| embed-heavy, seed 1004 (1215 MB) | 50% | 197 | 0.052 / 1042.7 | 0.908* / 1042.7 | 0.312 / 610.4 | 0.425 / 492.5 | 0.433 / 485.7 | none |
-| embed-heavy, seed 1004 (1215 MB) | 75% | 197 | 0.062 / 1034.1 | 0.909* / 1034.1 | 0.645 / 298.7 | 0.767 / 197.2 | 0.774 / 192.0 | none |
+| chat, seed 1000 (1101 MB) | 50% | 405 | 0.000 / 1104.0 | 0.903* / 1104.0 | 0.339 / 575.7 | 0.340 / 575.7 | 0.342 / 573.1 | none |
+| chat, seed 1000 (1101 MB) | 75% | 405 | 0.000 / 1104.0 | 0.903* / 1104.0 | 0.664 / 287.4 | 0.662 / 285.4 | 0.665 / 282.8 | none |
+| rerank, seed 1001 (468 MB) | 25% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.240 / 358.7 | 0.240 / 358.6 | 0.240 / 358.7 | none |
+| rerank, seed 1001 (468 MB) | 50% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.496 / 238.3 | 0.496 / 238.2 | 0.496 / 238.3 | none |
+| rerank, seed 1001 (468 MB) | 75% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.746 / 119.5 | 0.746 / 119.5 | 0.746 / 119.5 | none |
+| qmd, seed 1002 (1683 MB) | 25% | 272 | 0.022 / 901.0 | 0.906* / 901.0 | 0.077 / 788.4 | 0.340 / 537.2 | 0.365 / 526.5 | none |
+| qmd, seed 1002 (1683 MB) | 50% | 272 | 0.261 / 787.9 | 0.929* / 787.9 | 0.397 / 446.2 | 0.711 / 222.4 | 0.737 / 207.2 | none |
+| qmd, seed 1002 (1683 MB) | 75% | 272 | 0.948 / 27.1 | 0.995* / 27.1 | 0.770 / 108.4 | 0.955 / 22.1 | 0.969 / 12.5 | none |
+| qmd, seed 1003 (1683 MB) | 25% | 314 | 0.010 / 959.2 | 0.904* / 959.2 | 0.059 / 843.6 | 0.295 / 585.8 | 0.310 / 577.6 | none |
+| qmd, seed 1003 (1683 MB) | 50% | 314 | 0.185 / 876.3 | 0.921* / 876.3 | 0.417 / 441.9 | 0.704 / 237.9 | 0.715 / 225.6 | none |
+| qmd, seed 1003 (1683 MB) | 75% | 314 | 0.955 / 23.5 | 0.996* / 23.5 | 0.829 / 80.3 | 0.960 / 20.2 | 0.973 / 10.8 | none |
+| embed-heavy, seed 1004 (1215 MB) | 25% | 197 | 0.052 / 1042.7 | 0.908* / 1042.7 | 0.037 / 918.7 | 0.108 / 855.8 | 0.110 / 852.8 | none |
+| embed-heavy, seed 1004 (1215 MB) | 50% | 197 | 0.052 / 1042.7 | 0.908* / 1042.7 | 0.313 / 610.3 | 0.432 / 491.4 | 0.435 / 485.9 | none |
+| embed-heavy, seed 1004 (1215 MB) | 75% | 197 | 0.062 / 1034.1 | 0.909* / 1034.1 | 0.648 / 298.5 | 0.770 / 194.6 | 0.777 / 189.3 | none |
 
 ## The bar, and how close each item came
 
 For every held-out trace and every budget of 25%, 50% and 75% of the working set, the bar has three items.
 
-1. **The predictor's hit rate is higher than LRU's, with prefetch off for both.** This is the PLAN's bar. It held on all 15 rows. The smallest margins are on `qmd` at 75%: +0.007 (seed 1002) and +0.005 (seed 1003), which are 590 and 449 more hits out of 84375 and 97380 scored accesses. At that budget, every model fits at once except for part of a sweep, so LRU is already close to the best any policy reaches. On the single-model traces LRU scores 0 by construction (section 2 of the design), so item 1 there only shows scan resistance.
-2. **The predictor reads at least 10% fewer bytes than LRU with block prefetch.** **Where Belady itself does not read 10% fewer, the predictor instead reads at most 1% more than Belady.** That second sentence was added to the bar after the tuning numbers were seen. Without it, no policy passes chat at 25%. There the 1.7B's `output.weight` takes 255 MB of the 275 MB budget, and bytes read depend on how whole tensors pack into the 20 MB that remain. On the held-out chat trace at 25%, Belady reads 9.4% fewer bytes than LRU with block prefetch, and the predictor reads 9.2% fewer. That is 0.26% more than Belady, so the row passes on the Belady clause. It is the only row that needs the clause. Every other row reads 14.4% to 80.9% fewer bytes than LRU with block prefetch.
-3. **On `qmd` traces, the predictor's hit rate is higher than MRU's.** It held on all 6 `qmd` rows, by +0.131 to +0.292. This item shows that the predictor learns more than scan resistance.
+1. **The predictor's hit rate is higher than LRU's, with prefetch off for both.** This is the PLAN's bar. It held on all 15 rows. The smallest margins are on `qmd` at 75%: +0.007 (seed 1002) and +0.005 (seed 1003), which are 595 and 476 more hits out of 84375 and 97380 scored accesses. At that budget, every model fits at once except for part of a sweep, so LRU is already close to the best any policy reaches. On the single-model traces LRU scores 0 by construction (section 2 of the design), so item 1 there only shows scan resistance.
+2. **The predictor reads at least 10% fewer bytes than LRU with block prefetch.** **Where Belady itself does not read 10% fewer, the predictor instead reads at most 1% more than Belady.** That second sentence was added to the bar after the tuning numbers were seen. Without it, no policy passes chat at 25%. There the 1.7B's `output.weight` takes 255 MB of the 275 MB budget, and bytes read depend on how whole tensors pack into the 20 MB that remain. On the held-out chat trace at 25%, Belady reads 9.4% fewer bytes than LRU with block prefetch, and the predictor reads 9.2% fewer. That is 0.26% more than Belady, so the row passes on the Belady clause. It is the only row that needs the clause. Every other row reads 14.0% to 81.2% fewer bytes than LRU with block prefetch.
+3. **On `qmd` traces, the predictor's hit rate is higher than MRU's.** It held on all 6 `qmd` rows, by +0.131 to +0.314. This item shows that the predictor learns more than scan resistance.
 
 ## What the table shows beyond the bar
 
-- On single-model traces (chat and rerank), the predictor, MRU and Belady are within 0.003 in hit rate and 1% in bytes. On a cyclic sweep each interval is one sweep, so the predictor evicts the most recently used tensor, as MRU does.
-- The predictor separates from MRU when models switch. On `qmd` and `embed-heavy`, the dead-tensor rule evicts a model's tensors once that model has gone two intervals without a use. MRU keeps them. On `embed-heavy`, a workload the tuning never ran, the predictor's hit rate is +0.071 to +0.122 above MRU's.
-- The predictor is not close to Belady everywhere. On `qmd` at 75% it reads 76% (seed 1002) and 86% (seed 1003) more bytes than Belady, 22.0 and 20.1 MB per sweep against 12.5 and 10.8. Its bytes there are still 19% and 14% below LRU with block prefetch.
+- On single-model traces (chat and rerank), the predictor, MRU and Belady are within 0.003 in hit rate, and the predictor reads at most 1% more bytes than Belady. On a cyclic sweep each interval is one sweep, so the predictor evicts the most recently used tensor, as MRU does.
+- The predictor separates from MRU when models switch. On `qmd` and `embed-heavy`, the dead-tensor rule evicts a model's tensors once that model has gone two intervals without a use. MRU keeps them. On `embed-heavy`, a workload the tuning never ran, the predictor's hit rate is +0.072 to +0.121 above MRU's.
+- The predictor is not close to Belady everywhere. On `qmd` at 75% it reads 77% (seed 1002) and 87% (seed 1003) more bytes than Belady, 22.1 and 20.2 MB per sweep against 12.5 and 10.8. Its bytes there are still 18% and 14% below LRU with block prefetch.
 - LRU with block prefetch shows about 0.90 hit rate on every trace while it reads as much as LRU without prefetch. Those hits are synchronous prefetches, which `simulate` makes free. That is why the hit-rate items compare with prefetch off, and item 2 compares bytes.
 
 ## Why the numbers can be trusted
@@ -53,7 +55,7 @@ For every held-out trace and every budget of 25%, 50% and 75% of the working set
 
 ## What this does not show
 
-- The traces are generated, not recorded from an engine. Section 1 of the design explains why, and unit 3 will check the order inside a block against a llama.cpp run.
+- The traces are generated, not recorded from an engine. Section 1 of the design explains why. The order of weight reads in each sweep matches a recorded llama.cpp run on the CPU backend, which `cargo test` checks against `src/bench/prefetch/recorded/`. A Metal run can reorder nodes and has not been recorded (#40).
 - `qmd` and `embed-heavy` assume one budget across several model files. The loader serves one file today.
 - `simulate` treats each read as instant. MB per sweep bounds decode speed when reads limit it, but no number here is a latency.
 - Budget changes from stage 3 are not in the traces.
