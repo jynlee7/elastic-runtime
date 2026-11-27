@@ -1,6 +1,7 @@
 """Reduce a patched llama-eval-callback log to the weight order the prefetch generator models.
 
 Usage: python3 -I reduce.py <model.gguf name> <log> > src/bench/prefetch/recorded/<model>.txt
+`record.sh` beside this file builds llama.cpp, records all three models and runs this.
 
 The log has one `ER_W` line per computed node that reads a weight, in compute order, and a
 `### decode step` line between the prompt ubatch and the decode step. Each pass becomes its
