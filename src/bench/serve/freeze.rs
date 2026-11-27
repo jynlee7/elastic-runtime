@@ -195,9 +195,15 @@ mod tests {
             while port.load(Ordering::SeqCst) == 0 {
                 thread::yield_now();
             }
-            let out = sample(&[port.load(Ordering::SeqCst) as libc::mach_port_t]);
-            stop.store(true, Ordering::Relaxed);
-            out
+            // Stops the worker even when `sample` panics, so a failing test fails instead of hanging.
+            struct Stop<'a>(&'a AtomicBool);
+            impl Drop for Stop<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Relaxed);
+                }
+            }
+            let _stop = Stop(&stop);
+            sample(&[port.load(Ordering::SeqCst) as libc::mach_port_t])
         })
     }
 

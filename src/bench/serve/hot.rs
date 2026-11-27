@@ -206,8 +206,7 @@ pub enum Check {
     Resident,
     /// The largest frozen `mincore` after `set_budget` returned, minus the same bound.
     Frozen,
-    /// The largest frozen `mincore` while a shrink ran, minus the bytes charged when it began and
-    /// 2 MiB.
+    /// The largest frozen `mincore` while a shrink ran, minus [`Step::in_flight_bound`].
     InFlight,
     /// Frozen scans that landed while a shrink ran. None means the in-flight bound went untested.
     InFlightSamples,
@@ -223,7 +222,9 @@ impl Check {
             Self::HitRate => "hit rate after the cold pass",
             Self::Resident => "quiescent mincore over budget + still_pinned + 2 MiB, max MiB",
             Self::Frozen => "frozen mincore over budget + still_pinned + 2 MiB, max MiB",
-            Self::InFlight => "frozen mincore during a shrink over charged_before + 2 MiB, max MiB",
+            Self::InFlight => {
+                "frozen mincore during a shrink over charged + pending before it + 2 MiB, max MiB"
+            }
             Self::InFlightSamples => "frozen scans during a shrink",
         }
     }
@@ -554,7 +555,8 @@ pub struct Step {
     /// A frozen scan of the clients and the resizer while this shrink's `set_budget` ran, if the
     /// sampler's random delay fell inside the call.
     pub in_flight: Option<Frozen>,
-    /// What [`Step::in_flight`] is held to: the bytes charged when the shrink began, plus 2 MiB.
+    /// What [`Step::in_flight`] is held to: the bytes charged when the shrink began, the bytes
+    /// other threads were still invalidating then, and 2 MiB.
     pub in_flight_bound: Bytes,
     /// How long the gate waited for both clients to drop their guards.
     pub gate_wait_ms: f64,
@@ -791,7 +793,9 @@ pub fn run_resize(
                     frozen,
                     frozen_first,
                     in_flight: in_flight_sample,
-                    in_flight_bound: Bytes(r.charged_before.0 + RESIDENT_SLACK.0),
+                    in_flight_bound: Bytes(
+                        r.charged_before.0 + r.pending_before.0 + RESIDENT_SLACK.0,
+                    ),
                     gate_wait_ms,
                     quiescent,
                     quiescent_charged: Bytes(usage.charged),
@@ -1018,7 +1022,7 @@ impl ResizeReport {
                 stat(&|s| mib(s.quiescent_charged), to),
             );
         }
-        out += "\nShrinks over `budget + still_pinned + 2 MiB` (or, in flight, `charged_before + 2 MiB`), by reading:\n\n| reading | over | of | max excess MiB |\n|---|---|---|---|\n";
+        out += "\nShrinks over `budget + still_pinned + 2 MiB` (or, in flight, `charged_before + pending_before + 2 MiB`), by reading:\n\n| reading | over | of | max excess MiB |\n|---|---|---|---|\n";
         let shrinks: Vec<&Step> = self
             .steps
             .iter()

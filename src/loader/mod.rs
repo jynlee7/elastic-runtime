@@ -246,10 +246,12 @@ impl std::error::Error for LoadError {
 /// The outcome of [`Loader::set_budget`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resize {
-    /// Bytes charged when the call took the lock, before it lowered the budget. Until the
-    /// invalidations finish, RAM stays under this plus any invalidations other threads had in
-    /// flight then (see the module docs).
+    /// Bytes charged when the call took the lock, before it lowered the budget.
     pub charged_before: Bytes,
+    /// Bytes other threads had uncharged by then but not yet invalidated. Until this call's
+    /// invalidations finish, RAM stays under `charged_before + pending_before` (see the module
+    /// docs).
+    pub pending_before: Bytes,
     /// Bytes charged once the shrink's invalidations finished.
     pub charged_after: Bytes,
     /// How far `charged_after` still exceeds the new budget: pinned and warming bytes, each
@@ -278,6 +280,8 @@ struct State {
     ledger: Residency,
     /// Invalidations handed out by the ledger and not yet finished by the I/O layer.
     invalidating: usize,
+    /// The bytes of their runs: uncharged, and possibly still in RAM.
+    invalidating_bytes: u64,
     /// Tensors whose stolen pages a `get` is reading back. Each is `Resident` and pinned by that
     /// `get`, so an eviction cannot start, and other pinning admissions of it wait.
     rewarming: HashSet<TensorId>,
@@ -349,6 +353,7 @@ impl Loader {
             state: Mutex::new(State {
                 ledger,
                 invalidating: 0,
+                invalidating_bytes: 0,
                 rewarming: HashSet::new(),
             }),
             changed: Condvar::new(),
@@ -404,21 +409,19 @@ impl Loader {
         let started = Instant::now();
         let (resize, invalidation) = {
             let mut st = self.lock();
-            let charged_before = st.ledger.usage().charged;
+            let before = (st.ledger.usage().charged, st.invalidating_bytes);
             let mut resize = st.ledger.set_budget(budget.0.0, self.now());
             let runs = std::mem::take(&mut resize.invalidate);
-            (
-                (charged_before, resize),
-                self.begin_invalidation(&mut st, runs),
-            )
+            ((before, resize), self.begin_invalidation(&mut st, runs))
         };
-        let (charged_before, resize) = resize;
+        let ((charged_before, pending_before), resize) = resize;
         if let Some(invalidation) = invalidation {
             invalidation.run()?;
         }
         let met_deadline = self.wait_for_invalidations(deadline);
         Ok(Resize {
             charged_before: Bytes(charged_before),
+            pending_before: Bytes(pending_before),
             charged_after: Bytes(resize.charged_after),
             still_pinned: Bytes(resize.still_pinned),
             met_deadline,
@@ -656,8 +659,14 @@ impl Loader {
         if runs.is_empty() {
             return None;
         }
+        let bytes = runs.iter().map(|r| r.len * PAGE_SIZE).sum();
         st.invalidating += 1;
-        Some(Invalidation { loader: self, runs })
+        st.invalidating_bytes += bytes;
+        Some(Invalidation {
+            loader: self,
+            runs,
+            bytes,
+        })
     }
 
     /// Records that this thread now reads `runs` back. Call it under the same lock hold that took
@@ -760,6 +769,7 @@ impl Drop for Rewarm<'_> {
 struct Invalidation<'l> {
     loader: &'l Loader,
     runs: Vec<PageRun>,
+    bytes: u64,
 }
 
 impl Invalidation<'_> {
@@ -778,7 +788,11 @@ impl Invalidation<'_> {
 
 impl Drop for Invalidation<'_> {
     fn drop(&mut self) {
-        self.loader.lock().invalidating -= 1;
+        {
+            let mut st = self.loader.lock();
+            st.invalidating -= 1;
+            st.invalidating_bytes -= self.bytes;
+        }
         self.loader.changed.notify_all();
     }
 }
@@ -801,12 +815,15 @@ impl<'l> Reading<'l> {
     fn finish(mut self) -> Result<Option<TensorGuard<'l>>, LoadError> {
         let loader = self.loader;
         let evict = self.evict.take();
-        if loader.paths.order == Order::ReadFirst {
-            loader.read_pages(self.warm)?;
-        }
+        // The control still evicts its victims when its read fails, so no uncharged page stays.
+        let read_first = match loader.paths.order {
+            Order::ReadFirst => loader.read_pages(self.warm).map(drop),
+            Order::EvictFirst => Ok(()),
+        };
         if let Some(evict) = evict {
             evict.run()?;
         }
+        read_first?;
         if loader.paths.order == Order::EvictFirst {
             loader.read_pages(self.warm)?;
         }
