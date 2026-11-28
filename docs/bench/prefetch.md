@@ -4,7 +4,7 @@ Stage 4 is done when "a small predictor beats LRU-only residency on hit rate for
 
 **Verdict: met. Stage 4 is ticked.** On the first run of the held-out traces, `ReuseInterval` passed every item of the bar on all 5 traces at all 3 budgets. No item was changed, and `DEAD_AFTER` stayed at 2, after that run. The control, with `Lru` in the predictor's seat, failed the check on all 15 rows.
 
-The generator first used a block order inferred from llama.cpp's source. #37 recorded the real order with `llama-eval-callback` on all three models, and the order inside a block differed on both architectures (design, section 9, unit 3). The generator now uses the recorded order. The held-out traces were run again with no bar item changed, and every item still passed on all 15 rows. The table below is that run. Against the first run, the predictor's hit rate moved by at most 0.007 and its bytes by at most 3.5 MB per sweep. MRU moved the most, by 0.027 on `qmd` seed 1002 at 50%.
+The generator first used a block order inferred from llama.cpp's source. #37 recorded the real order with `llama-eval-callback` on the CPU backend, and the order inside a block differed on both architectures. The held-out traces were run again on that order with no bar item changed, and every item still passed on all 15 rows. The predictor's hit rate moved by at most 0.007 and its bytes by at most 3.5 MB per sweep. #40 recorded the same models on Metal, the backend qmd uses on a Mac. There, both norms of each attention block move after the Q, K and V reads (design, section 9, unit 3). The generator now uses the Metal order. The held-out traces were run a third time with no bar item changed, and every item still passed on all 15 rows. The table below is that run. Against the CPU-order run, every policy's hit rate moved by at most 0.004 and its bytes by at most 0.12 MB per sweep.
 
 ## Results
 
@@ -13,20 +13,20 @@ Each cell is hit rate / MB read per sweep, on the scored window. A star marks a 
 | trace | budget | scored sweeps | LRU | LRU + block | MRU | ReuseInterval | Belady (reference) | fails |
 |---|---|---|---|---|---|---|---|---|
 | chat, seed 1000 (1101 MB) | 25% | 405 | 0.000 / 1104.0 | 0.903* / 1104.0 | 0.032 / 1000.7 | 0.031 / 1002.6 | 0.033 / 1000.0 | none |
-| chat, seed 1000 (1101 MB) | 50% | 405 | 0.000 / 1104.0 | 0.903* / 1104.0 | 0.339 / 575.7 | 0.340 / 575.7 | 0.342 / 573.1 | none |
-| chat, seed 1000 (1101 MB) | 75% | 405 | 0.000 / 1104.0 | 0.903* / 1104.0 | 0.664 / 287.4 | 0.662 / 285.4 | 0.665 / 282.8 | none |
-| rerank, seed 1001 (468 MB) | 25% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.240 / 358.7 | 0.240 / 358.6 | 0.240 / 358.7 | none |
-| rerank, seed 1001 (468 MB) | 50% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.496 / 238.3 | 0.496 / 238.2 | 0.496 / 238.3 | none |
-| rerank, seed 1001 (468 MB) | 75% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.746 / 119.5 | 0.746 / 119.5 | 0.746 / 119.5 | none |
-| qmd, seed 1002 (1683 MB) | 25% | 272 | 0.022 / 901.0 | 0.906* / 901.0 | 0.077 / 788.4 | 0.340 / 537.2 | 0.365 / 526.5 | none |
-| qmd, seed 1002 (1683 MB) | 50% | 272 | 0.261 / 787.9 | 0.929* / 787.9 | 0.397 / 446.2 | 0.711 / 222.4 | 0.737 / 207.2 | none |
-| qmd, seed 1002 (1683 MB) | 75% | 272 | 0.948 / 27.1 | 0.995* / 27.1 | 0.770 / 108.4 | 0.955 / 22.1 | 0.969 / 12.5 | none |
-| qmd, seed 1003 (1683 MB) | 25% | 314 | 0.010 / 959.2 | 0.904* / 959.2 | 0.059 / 843.6 | 0.295 / 585.8 | 0.310 / 577.6 | none |
-| qmd, seed 1003 (1683 MB) | 50% | 314 | 0.185 / 876.3 | 0.921* / 876.3 | 0.417 / 441.9 | 0.704 / 237.9 | 0.715 / 225.6 | none |
-| qmd, seed 1003 (1683 MB) | 75% | 314 | 0.955 / 23.5 | 0.996* / 23.5 | 0.829 / 80.3 | 0.960 / 20.2 | 0.973 / 10.8 | none |
-| embed-heavy, seed 1004 (1215 MB) | 25% | 197 | 0.052 / 1042.7 | 0.908* / 1042.7 | 0.037 / 918.7 | 0.108 / 855.8 | 0.110 / 852.8 | none |
-| embed-heavy, seed 1004 (1215 MB) | 50% | 197 | 0.052 / 1042.7 | 0.908* / 1042.7 | 0.313 / 610.3 | 0.432 / 491.4 | 0.435 / 485.9 | none |
-| embed-heavy, seed 1004 (1215 MB) | 75% | 197 | 0.062 / 1034.1 | 0.909* / 1034.1 | 0.648 / 298.5 | 0.770 / 194.6 | 0.777 / 189.3 | none |
+| chat, seed 1000 (1101 MB) | 50% | 405 | 0.000 / 1104.0 | 0.903* / 1104.0 | 0.336 / 575.7 | 0.337 / 575.7 | 0.340 / 573.1 | none |
+| chat, seed 1000 (1101 MB) | 75% | 405 | 0.000 / 1104.0 | 0.903* / 1104.0 | 0.661 / 287.4 | 0.659 / 285.4 | 0.661 / 282.9 | none |
+| rerank, seed 1001 (468 MB) | 25% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.238 / 358.7 | 0.238 / 358.6 | 0.238 / 358.7 | none |
+| rerank, seed 1001 (468 MB) | 50% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.495 / 238.3 | 0.495 / 238.2 | 0.495 / 238.3 | none |
+| rerank, seed 1001 (468 MB) | 75% | 58 | 0.000 / 473.3 | 0.903* / 473.3 | 0.745 / 119.5 | 0.745 / 119.5 | 0.745 / 119.5 | none |
+| qmd, seed 1002 (1683 MB) | 25% | 272 | 0.022 / 901.0 | 0.906* / 901.0 | 0.076 / 788.4 | 0.339 / 537.2 | 0.364 / 526.5 | none |
+| qmd, seed 1002 (1683 MB) | 50% | 272 | 0.261 / 787.9 | 0.929* / 787.9 | 0.394 / 446.2 | 0.709 / 222.4 | 0.735 / 207.2 | none |
+| qmd, seed 1002 (1683 MB) | 75% | 272 | 0.948 / 27.1 | 0.995* / 27.1 | 0.769 / 108.4 | 0.955 / 22.0 | 0.969 / 12.5 | none |
+| qmd, seed 1003 (1683 MB) | 25% | 314 | 0.010 / 959.2 | 0.904* / 959.2 | 0.058 / 843.6 | 0.294 / 585.8 | 0.309 / 577.6 | none |
+| qmd, seed 1003 (1683 MB) | 50% | 314 | 0.185 / 876.3 | 0.921* / 876.3 | 0.414 / 441.9 | 0.702 / 237.9 | 0.712 / 225.6 | none |
+| qmd, seed 1003 (1683 MB) | 75% | 314 | 0.955 / 23.5 | 0.996* / 23.5 | 0.829 / 80.3 | 0.960 / 20.1 | 0.973 / 10.8 | none |
+| embed-heavy, seed 1004 (1215 MB) | 25% | 197 | 0.052 / 1042.7 | 0.908* / 1042.7 | 0.037 / 918.7 | 0.107 / 855.8 | 0.109 / 852.8 | none |
+| embed-heavy, seed 1004 (1215 MB) | 50% | 197 | 0.052 / 1042.7 | 0.908* / 1042.7 | 0.311 / 610.4 | 0.428 / 491.4 | 0.431 / 485.9 | none |
+| embed-heavy, seed 1004 (1215 MB) | 75% | 197 | 0.062 / 1034.1 | 0.909* / 1034.1 | 0.645 / 298.5 | 0.768 / 194.7 | 0.775 / 189.4 | none |
 
 ## The bar, and how close each item came
 

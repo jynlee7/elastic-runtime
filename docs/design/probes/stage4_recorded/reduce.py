@@ -40,7 +40,7 @@ def main():
     model, log = sys.argv[1], sys.argv[2]
     with open(log) as f:
         passes = reduce(f)
-    print(f"# llama.cpp {COMMIT[:12]}, llama-eval-callback with eval-callback.patch, CPU backend")
+    print(f"# llama.cpp {COMMIT[:12]}, llama-eval-callback with eval-callback.patch, Metal backend, all layers offloaded")
     print(f"# {model}")
     for name, weights in passes.items():
         print(f"# pass {name}")

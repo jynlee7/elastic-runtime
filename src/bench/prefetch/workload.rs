@@ -25,7 +25,8 @@ pub const RERANKER: usize = 1;
 pub const EMBEDDING: usize = 2;
 
 /// Execution order inside a block, by tensor-name role, as a `llama-eval-callback` run of each
-/// qmd model recorded it (`recorded/`). The two architectures read Q, K and V in different orders.
+/// qmd model on the Metal backend recorded it (`recorded/`). The two architectures read Q, K and V
+/// in different orders.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Arch {
     Qwen3,
@@ -55,9 +56,9 @@ impl Arch {
             Arch::Qwen3 => &[
                 "attn_norm",
                 "attn_q",
-                "attn_q_norm",
                 "attn_v",
                 "attn_k",
+                "attn_q_norm",
                 "attn_k_norm",
                 "attn_output",
                 "ffn_norm",
@@ -68,10 +69,10 @@ impl Arch {
             Arch::GemmaEmbedding => &[
                 "attn_norm",
                 "attn_q",
-                "attn_q_norm",
                 "attn_k",
-                "attn_k_norm",
                 "attn_v",
+                "attn_q_norm",
+                "attn_k_norm",
                 "attn_output",
                 "post_attention_norm",
                 "ffn_norm",
