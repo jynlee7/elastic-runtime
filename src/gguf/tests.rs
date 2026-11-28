@@ -281,6 +281,31 @@ fn zero_alignment_is_an_error() {
 }
 
 #[test]
+fn alignment_must_be_a_power_of_two() {
+    for alignment in [3, 24] {
+        let bytes = sample().alignment(alignment).build();
+        assert!(
+            matches!(parse_bytes(&bytes), Err(GgufError::BadMetadata(_))),
+            "alignment {alignment} parsed"
+        );
+    }
+    let idx = parse_bytes(&sample().alignment(1).build()).unwrap();
+    assert_eq!(idx.alignment(), 1);
+}
+
+#[test]
+fn misaligned_tensor_offset_is_an_error() {
+    let bytes = GgufBuilder::new()
+        .tensor("a", GgmlType::F32, &[4])
+        .tensor_at("b", GgmlType::F32, &[4], 17)
+        .build();
+    match parse_bytes(&bytes) {
+        Err(GgufError::BadTensor { tensor, .. }) => assert_eq!(tensor, "b"),
+        other => panic!("expected a misaligned tensor error, got {other:?}"),
+    }
+}
+
+#[test]
 fn random_mutations_never_panic() {
     let good = sample().build();
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
