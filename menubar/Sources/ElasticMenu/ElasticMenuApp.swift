@@ -2,88 +2,62 @@ import ElasticMenuCore
 import Foundation
 import SwiftUI
 
-/// Reads state lines from the runtime socket on a background thread. When `ELASTIC_MENU_TRACE`
-/// names a file, appends `<seq> <unix seconds>` for each line applied.
+/// Holds the latest snapshot. When `ELASTIC_MENU_TRACE` names a file, appends `<seq> <unix
+/// seconds>` for each line applied.
 @MainActor final class Model: ObservableObject {
     @Published var state: RuntimeState?
-
-    var summary: String {
-        guard let state else { return "Not connected" }
-        return "Budget \(gib(state.budget)) GiB"
-    }
-
-    var title: String {
-        guard let state else { return "-" }
-        return "\(gib(state.budget))G"
-    }
+    private var client: RuntimeClient?
 
     init(path: String) {
-        let trace = ProcessInfo.processInfo.environment["ELASTIC_MENU_TRACE"]
-        Thread.detachNewThread { [weak self] in Model.read(path: path, trace: trace, into: self) }
-    }
-
-    nonisolated private static func connect(path: String) -> Int32? {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
-            path.utf8CString.withUnsafeBytes {
-                buf.copyMemory(from: UnsafeRawBufferPointer(rebasing: $0.prefix(buf.count - 1)))
-            }
-        }
-        let ok = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
-            }
-        }
-        if !ok { close(fd) }
-        return ok ? fd : nil
-    }
-
-    nonisolated private static func read(path: String, trace: String?, into model: Model?) {
-        guard let fd = connect(path: path) else {
-            FileHandle.standardError.write(Data("connect to \(path) failed\n".utf8))
-            return
-        }
-        defer { close(fd) }
-        let traceHandle = trace.flatMap { path -> FileHandle? in
+        let trace = ProcessInfo.processInfo.environment["ELASTIC_MENU_TRACE"].flatMap { path -> FileHandle? in
             if !FileManager.default.fileExists(atPath: path) {
                 FileManager.default.createFile(atPath: path, contents: nil)
             }
-            return FileHandle(forWritingAtPath: path)
+            let handle = FileHandle(forWritingAtPath: path)
+            _ = try? handle?.seekToEnd()
+            return handle
         }
-        _ = try? traceHandle?.seekToEnd()
-        var splitter = LineSplitter()
-        var chunk = [UInt8](repeating: 0, count: 65536)
-        while true {
-            let n = Darwin.read(fd, &chunk, chunk.count)
-            if n <= 0 { return }
-            for line in splitter.feed(Data(chunk[0..<n])) {
-                guard let state = try? JSONDecoder().decode(RuntimeState.self, from: line) else { continue }
-                DispatchQueue.main.async {
-                    model?.state = state
+        let client = RuntimeClient(path: path) { [weak self] event in
+            DispatchQueue.main.async {
+                switch event {
+                case .state(let state):
+                    self?.state = state
                     let stamp = "\(state.seq) \(Date().timeIntervalSince1970)\n"
-                    try? traceHandle?.write(contentsOf: Data(stamp.utf8))
+                    try? trace?.write(contentsOf: Data(stamp.utf8))
+                case .disconnected:
+                    self?.state = nil
                 }
             }
         }
+        client.start()
+        self.client = client
     }
+
+    func setPaused(_ paused: Bool) { client?.setPaused(paused) }
 }
 
-func gib(_ bytes: UInt64) -> String { String(format: "%.1f", Double(bytes) / 1_073_741_824) }
-
 @main struct ElasticMenu: App {
-    @StateObject private var model = Model(path: CommandLine.arguments.dropFirst().first ?? "")
+    @StateObject private var model = Model(
+        path: CommandLine.arguments.dropFirst().first ?? defaultSocketPath())
 
     init() { NSApplication.shared.setActivationPolicy(.accessory) }
 
     var body: some Scene {
         MenuBarExtra {
-            Text(model.summary)
+            if let state = model.state {
+                ForEach(state.rows, id: \.self) { Text($0) }
+                Divider()
+                Toggle(
+                    RuntimeState.pauseTitle,
+                    isOn: Binding(get: { state.paused }, set: { model.setPaused($0) }))
+            } else {
+                Text("Runtime not running")
+                Text("Reconnecting every second")
+            }
             Divider()
             Button("Quit") { NSApplication.shared.terminate(nil) }
         } label: {
-            Text(model.title)
+            Text(model.state?.title ?? "-")
         }
     }
 }

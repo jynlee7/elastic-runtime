@@ -1,12 +1,132 @@
 import Foundation
 
-/// The fields of a runtime `state` line that the app reads so far. Unknown keys are ignored.
+/// The fields of a runtime `state` line that the app reads. Unknown keys are ignored. A missing
+/// or retyped key fails the decode, `last_resize` included (a null is `nil`, an absent key is an
+/// error), so a renamed field in the runtime cannot pass silently.
 public struct RuntimeState: Decodable, Equatable, Sendable {
     public let seq: UInt64
     public let at: Double
     public let budget: UInt64
+    public let full: UInt64
+    public let floor: UInt64
+    public let footprint: UInt64
+    public let pressure: Pressure
     public let paused: Bool
+    public let games: [String]
+    public let lastResize: Resize?
+
+    private enum CodingKeys: String, CodingKey {
+        case seq, at, budget, full, floor, footprint, pressure, paused, games
+        case lastResize = "last_resize"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try c.decode(UInt64.self, forKey: .seq)
+        at = try c.decode(Double.self, forKey: .at)
+        budget = try c.decode(UInt64.self, forKey: .budget)
+        full = try c.decode(UInt64.self, forKey: .full)
+        floor = try c.decode(UInt64.self, forKey: .floor)
+        footprint = try c.decode(UInt64.self, forKey: .footprint)
+        pressure = try c.decode(Pressure.self, forKey: .pressure)
+        paused = try c.decode(Bool.self, forKey: .paused)
+        games = try c.decode([String].self, forKey: .games)
+        lastResize = try c.decode(Resize?.self, forKey: .lastResize)
+    }
+
+    public init(
+        seq: UInt64, at: Double, budget: UInt64, full: UInt64, floor: UInt64, footprint: UInt64,
+        pressure: Pressure, paused: Bool, games: [String], lastResize: Resize?
+    ) {
+        self.seq = seq
+        self.at = at
+        self.budget = budget
+        self.full = full
+        self.floor = floor
+        self.footprint = footprint
+        self.pressure = pressure
+        self.paused = paused
+        self.games = games
+        self.lastResize = lastResize
+    }
+
+    public enum Pressure: String, Decodable, Equatable, Sendable {
+        case normal, warn, critical
+    }
+
+    public struct Resize: Decodable, Equatable, Sendable {
+        public let at: Double
+        public let from: UInt64
+        public let to: UInt64
+        public let cause: Cause
+
+        public init(at: Double, from: UInt64, to: UInt64, cause: Cause) {
+            self.at = at
+            self.from = from
+            self.to = to
+            self.cause = cause
+        }
+    }
+
+    /// Why the runtime resized. `name` is the game for `game` and `gamesQuit`.
+    public enum Cause: Decodable, Equatable, Sendable {
+        case game(String)
+        case pressure
+        case gamesQuit(String)
+        case pressureEased
+        case paused
+        case resumed
+
+        private enum CodingKeys: String, CodingKey { case kind, name }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            switch try c.decode(String.self, forKey: .kind) {
+            case "game": self = .game(try c.decode(String.self, forKey: .name))
+            case "pressure": self = .pressure
+            case "games_quit": self = .gamesQuit(try c.decode(String.self, forKey: .name))
+            case "pressure_eased": self = .pressureEased
+            case "paused": self = .paused
+            case "resumed": self = .resumed
+            case let kind:
+                throw DecodingError.dataCorruptedError(
+                    forKey: .kind, in: c, debugDescription: "unknown cause \(kind)")
+            }
+        }
+
+        /// The menu text for the last resize.
+        public var menuText: String {
+            switch self {
+            case .game(let name): "shrank for \(name)"
+            case .pressure: "shrank for memory pressure"
+            case .gamesQuit(let name): "grew after \(name) quit"
+            case .pressureEased: "grew after pressure eased"
+            case .paused: "grew, resizing paused"
+            case .resumed: "shrank when resizing resumed"
+            }
+        }
+    }
 }
+
+/// The menu's rows for one snapshot, as plain text.
+public extension RuntimeState {
+    static let pauseTitle = "Pause resizing (keep full budget)"
+
+    var rows: [String] {
+        [
+            "Budget \(gib(budget)) of \(gib(full)) GiB",
+            "Footprint \(gib(footprint)) GiB",
+            "Memory pressure \(pressure.rawValue)",
+            games.isEmpty ? "No games running" : "Playing \(games.joined(separator: ", "))",
+            lastResize.map { "Last resize \($0.cause.menuText)" } ?? "No resize yet",
+        ]
+    }
+
+    /// The text beside the icon.
+    var title: String { paused ? "\(gib(budget))G ⏸" : "\(gib(budget))G" }
+}
+
+public func gib(_ bytes: UInt64) -> String { String(format: "%.1f", Double(bytes) / 1_073_741_824) }
 
 /// Splits a byte stream into newline-terminated lines and keeps a partial tail between reads.
 public struct LineSplitter {
