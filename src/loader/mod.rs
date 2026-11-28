@@ -391,9 +391,10 @@ impl Loader {
     /// Fails with `TooLarge` if the tensor alone exceeds the budget, and with `Pinned` if pinned
     /// and warming tensors leave no room. A cold `get` also waits for any invalidation in flight,
     /// and a `get` of a tensor waits for another `get` that is reading its stolen pages back. A
-    /// `get` of a resident tensor probes its pages with `mincore` first and reads back with `pread`
-    /// any the kernel took. The probe takes about 0.25 µs per 16 KiB page for a tensor of up to
-    /// 128 pages, and samples 32 pages of a larger one before it probes the rest.
+    /// `get` of a resident tensor checks its pages with `mincore` and reads back with `pread` any
+    /// missing pages it finds. It probes a tensor of up to 128 pages whole, at about 0.25 µs per
+    /// 16 KiB page. It samples 32 pages of a larger one and probes the whole tensor only if a
+    /// sample is missing, so pages it misses can fault from disk when the caller reads the guard.
     pub fn get(&self, id: TensorId) -> Result<TensorGuard<'_>, LoadError> {
         match self.admit(id, Intent::Pin)? {
             Admitted::Hit { rewarm } => {
