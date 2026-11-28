@@ -99,6 +99,34 @@ impl SystemMemory {
     }
 }
 
+/// Memory the kernel can hand out without evicting anything: free, speculative and purgeable
+/// pages. Read from the `vm.page_*_count` sysctls, so it is live, where [`SystemMemory::read`]
+/// can repeat a snapshot up to a second old (`host_statistics64` is rate-limited for
+/// third-party processes). The three counters are read one after another, not atomically.
+pub fn cheap_room() -> Result<Bytes> {
+    let pages = [
+        sys::page_count(c"vm.page_free_count")?,
+        sys::page_count(c"vm.page_speculative_count")?,
+        sys::page_count(c"vm.page_purgeable_count")?,
+    ];
+    let total = pages.iter().map(|&p| u64::from(p)).sum();
+    Ok(Pages(total).to_bytes(Bytes(sys::page_size()?)))
+}
+
+/// Swap in use and swap allocated (`vm.swapusage`). Live, like [`cheap_room`].
+pub fn swap() -> Result<Swap> {
+    let swap = sys::swap_usage()?;
+    Ok(Swap {
+        used: Bytes(swap.used),
+        total: Bytes(swap.total),
+    })
+}
+
+/// Installed RAM (`hw.memsize`).
+pub fn total_memory() -> Result<Bytes> {
+    sys::mem_size().map(Bytes)
+}
+
 /// Physical footprint of `pid` (`ri_phys_footprint`): the figure Activity Monitor's
 /// "Memory" column and `footprint(1)` report.
 pub fn process_footprint(pid: i32) -> Result<Bytes> {

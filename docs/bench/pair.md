@@ -68,6 +68,16 @@ rm $TMPDIR/model6g.gguf
 
 The defaults are the design's: `--budget 5120`, `--alloc 4096`, `--pairs 5`, and a floor equal to the larger of the largest tensor and 256 MiB. The command exits non-zero unless the verdict is pass.
 
+### The memory preflight
+
+Before it writes a file or starts a process, the command reads swap in use, installed RAM and the free, speculative and purgeable page counts. It refuses a session the machine cannot hold. The sessions above ran for minutes and then went void, and this check would have stopped them at the start. The refusal names the numbers, how much to free, the largest processes you own by footprint, and the override:
+
+```
+./target/release/elastic bench pair --skip-memory-check
+```
+
+The rule is `swap in use + (budget + alloc - cheap room) <= RAM`. Cheap room is free + speculative + purgeable, read from the `vm.page_*_count` sysctls, which `host_statistics64`'s rate limit does not touch. The bound is inferred from the recorded sessions: three that started at 10.5-11.2 GiB of swap at 5120/4096 all went void, and two that held 2-2.5 GiB budgets passed the warm step. No full-size session has passed, so the rule's pass side is the design's arithmetic and not a measurement. At 5120/4096 it asks for at most about 7 GiB of swap in use when cheap room is 1 GiB. A reboot is the surest way to get there, and quitting the largest processes returns the swap they hold. `--skip-memory-check` runs anyway and prints the refusal as a warning.
+
 ## What one run does
 
 1. Opens the `Loader` on the file with the budget and the `Lru` policy. `open` invalidates the whole file, so every run starts cold.

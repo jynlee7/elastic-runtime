@@ -9,7 +9,7 @@ use std::{
 use elastic::{
     bench::{
         pair, prefetch,
-        resize,
+        preflight, resize,
         release::{self, Config, Mechanism},
         serve::{self, hot},
         synth,
@@ -193,6 +193,9 @@ struct PairArgs {
     /// Control and shrink pairs, alternated.
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..))]
     pairs: u64,
+    /// Run even when the memory preflight refuses. A session the machine cannot hold ends void.
+    #[arg(long)]
+    skip_memory_check: bool,
     /// Also write the full report, every sample included, as JSON to this file.
     #[arg(long, value_name = "PATH")]
     json: Option<PathBuf>,
@@ -219,6 +222,9 @@ struct ResizeArgs {
     /// Control and main pairs, alternated.
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..))]
     pairs: u64,
+    /// Run even when the memory preflight refuses. A session the machine cannot hold ends void.
+    #[arg(long)]
+    skip_memory_check: bool,
     /// Also write the full report, every sample included, as JSON to this file.
     #[arg(long, value_name = "PATH")]
     json: Option<PathBuf>,
@@ -267,6 +273,15 @@ fn run_release(args: ReleaseArgs) -> Result<(), Box<dyn Error>> {
     }
     writeln!(io::stdout(), "{}", report.to_markdown())?;
     Ok(())
+}
+
+/// Refuses a session the machine cannot hold, before any file or process exists.
+fn preflight_memory(budget_mib: u64, alloc_mib: u64, skip: bool) -> Result<(), Box<dyn Error>> {
+    let session = preflight::Session {
+        budget: Bytes(budget_mib << 20),
+        alloc: Bytes(alloc_mib << 20),
+    };
+    Ok(preflight::check(&session, skip)?)
 }
 
 fn warn_if_pressured() -> Result<(), Box<dyn Error>> {
@@ -465,6 +480,7 @@ fn run_synth(args: SynthArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
+    preflight_memory(args.budget, args.alloc, args.skip_memory_check)?;
     warn_if_pressured()?;
     let config = pair::Config {
         model: args.model,
@@ -503,6 +519,7 @@ fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
+    preflight_memory(args.budget, args.alloc, args.skip_memory_check)?;
     warn_if_pressured()?;
     let config = resize::Config {
         model: args.model,

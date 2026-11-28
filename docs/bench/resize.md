@@ -108,6 +108,16 @@ trap 'pkill -x Chess; pkill -f "$PWD/target/release/elastic (run|bench alloc)"; 
 
 The bench itself also stops Chess, the runtime and the allocator on every exit path it controls. The wrapper covers Ctrl-C.
 
+### The memory preflight
+
+Before it writes a file or starts a process, the command reads swap in use, installed RAM and the free, speculative and purgeable page counts. It refuses a session the machine cannot hold. The sessions above ran for minutes and then went void, and this check would have stopped them at the start. The refusal names the numbers, how much to free, the largest processes you own by footprint, and the override:
+
+```
+./target/release/elastic bench resize --skip-memory-check
+```
+
+The rule is `swap in use + (budget + alloc - cheap room) <= RAM`. Cheap room is free + speculative + purgeable, read from the `vm.page_*_count` sysctls, which `host_statistics64`'s rate limit does not touch. The bound is inferred from the recorded sessions: three that started at 10.5-11.2 GiB of swap at 5120/4096 all went void, and two that held 2-2.5 GiB budgets passed the warm step. No full-size session has passed, so the rule's pass side is the design's arithmetic and not a measurement. At 5120/4096 it asks for at most about 7 GiB of swap in use when cheap room is 1 GiB. A reboot is the surest way to get there, and quitting the largest processes returns the swap they hold. `--skip-memory-check` runs anyway and prints the refusal as a warning.
+
 ## What one run does
 
 The steps follow section 4 of the [stage 3 design](../design/stage3-elastic.md). Every time below is wall-clock unix seconds, the clock of the events file and of the kernel's process start time.
