@@ -3,7 +3,7 @@
 # Usage: docs/design/probes/stage4_recorded/record.sh <llama.cpp checkout dir>
 # The checkout is cloned if it does not exist and patched if the patch is not applied. Run from the repository root.
 # The models run one after another, on the Metal backend with every layer offloaded, as qmd runs them on a Mac.
-# Each model also runs once with no eval callback and GGML_METAL_GRAPH_DEBUG=1, and encode_order.py checks that
+# Each model also runs once with no eval callback and GGML_METAL_GRAPH_DEBUG=2, and encode_order.py checks that
 # the callback saw the weights in the order the Metal encoder submits them.
 set -eu
 src=$1
@@ -34,12 +34,12 @@ record() { # <gguf> <fixture name> <no-callback binary> [extra flags]
 		-p "$prompt" -ngl 99 -c 256 -t 4 --no-warmup "$@" >"$log/$name.log" 2>&1
 	python3 -I "$here/reduce.py" "$gguf" "$log/$name.log" >"$out/$name.txt"
 	if [ "$plain" = llama-simple ]; then
-		GGML_METAL_GRAPH_DEBUG=1 "$build/bin/llama-simple" -m "$models/$gguf" -n 2 -ngl 99 "$prompt" \
+		GGML_METAL_GRAPH_DEBUG=2 "$build/bin/llama-simple" -m "$models/$gguf" -n 2 -ngl 99 "$prompt" \
 			>"$log/$name.debug.log" 2>&1
 	else
 		# llama-embedding takes the pooling flag but not --embedding, and logs debug lines only with -v.
 		[ "${1:-}" = --embedding ] && shift
-		GGML_METAL_GRAPH_DEBUG=1 "$build/bin/llama-embedding" -m "$models/$gguf" -p "$prompt" \
+		GGML_METAL_GRAPH_DEBUG=2 "$build/bin/llama-embedding" -m "$models/$gguf" -p "$prompt" \
 			-ngl 99 -c 256 -t 4 -v "$@" >"$log/$name.debug.log" 2>&1
 	fi
 	echo "$name"
