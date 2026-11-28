@@ -21,3 +21,13 @@ jobs:
       - run: cargo test --test pressure_sim --no-run
       - run: sudo -E env "PATH=$PATH" ELASTIC_PRESSURE_SIM=1 cargo test --test pressure_sim -- --nocapture
 
+
+  menubar:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift build
+        working-directory: menubar
+      - run: swift test
+        working-directory: menubar
+      - run: menubar/check-launch.sh
