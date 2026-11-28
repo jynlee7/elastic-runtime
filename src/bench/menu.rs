@@ -117,11 +117,11 @@ pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> 
         .dir
         .join(format!("elastic-menu-{}.gguf", process::id()));
     model_like(8, 1024, 2048, 8192).write_streaming(&model)?;
+    let _model = Remove(model.clone());
     let model_len = fs::metadata(&model)?.len();
     if model_len > config.size.0 {
         return Err(io::Error::other("the model is larger than the budget"));
     }
-    let _model = Remove(model.clone());
     quit_running_chess()?;
     let mut runs = Vec::new();
     for n in 0..config.runs {
@@ -387,7 +387,7 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
     }
     thread::sleep(SETTLE);
 
-    let mut marks = Vec::new();
+    let mut marks: Vec<Mark> = Vec::new();
     let before: HashSet<i32> = list_pids()?.into_iter().collect();
     let pid = {
         let status = Command::new("open").args(["-a", "Chess"]).status()?;
@@ -439,6 +439,15 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
         .iter()
         .filter_map(|&(seq, t)| Some(t - states.iter().find(|s| s.seq == seq)?.at))
         .reduce(f64::max);
+    let ends: Vec<f64> = marks
+        .iter()
+        .skip(1)
+        .map(|m| m.at)
+        .chain([f64::INFINITY])
+        .collect();
+    for (mark, end) in marks.iter_mut().zip(ends) {
+        mark.fields = fields(&states, &trace_entries, mark.at, end);
+    }
     let changes = |differs: &dyn Fn(&State, &State) -> bool| {
         states.windows(2).filter(|w| differs(&w[0], &w[1])).count()
     };
@@ -453,6 +462,35 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
         footprint_changes: changes(&|a, b| a.footprint != b.footprint),
         pressure_changes: changes(&|a, b| a.pressure != b.pressure),
     })
+}
+
+/// Per field, the lag until the app showed the first line in `[at, end)` whose value differs from
+/// the last line before `at`. Read after the whole run, so a change that comes late in the
+/// window is counted.
+fn fields(
+    states: &[State],
+    trace: &[(u64, f64)],
+    at: f64,
+    end: f64,
+) -> Vec<(&'static str, Option<f64>)> {
+    let Some(base) = states.iter().rev().find(|s| s.at < at) else {
+        return Vec::new();
+    };
+    let after = |differs: &dyn Fn(&State) -> bool| {
+        let s = states
+            .iter()
+            .find(|s| s.at >= at && s.at < end && differs(s))?;
+        let shown = trace.iter().find(|&&(seq, _)| seq >= s.seq)?.1;
+        Some(shown - at)
+    };
+    vec![
+        ("budget", after(&|s| s.budget != base.budget)),
+        ("cause", after(&|s| s.cause() != base.cause())),
+        ("paused", after(&|s| s.paused != base.paused)),
+        ("games", after(&|s| s.games != base.games)),
+        ("footprint", after(&|s| s.footprint != base.footprint)),
+        ("pressure", after(&|s| s.pressure != base.pressure)),
+    ]
 }
 
 /// Finds the first state line at or after `at` for which `shows` holds, then the app's trace entry
@@ -489,23 +527,6 @@ fn mark(
     };
     let line = &states[i];
     let shown_at = shown(line.seq);
-    let base = states.iter().rev().find(|s| s.at < at);
-    let fields: Vec<(&'static str, Option<f64>)> = base
-        .map(|base| {
-            let after = |differs: &dyn Fn(&State) -> bool| {
-                let s = states.iter().find(|s| s.at >= at && differs(s))?;
-                Some(shown(s.seq)? - at)
-            };
-            vec![
-                ("budget", after(&|s| s.budget != base.budget)),
-                ("cause", after(&|s| s.cause() != base.cause())),
-                ("paused", after(&|s| s.paused != base.paused)),
-                ("games", after(&|s| s.games != base.games)),
-                ("footprint", after(&|s| s.footprint != base.footprint)),
-                ("pressure", after(&|s| s.pressure != base.pressure)),
-            ]
-        })
-        .unwrap_or_default();
     Ok(Mark {
         action,
         at,
@@ -513,7 +534,7 @@ fn mark(
         line_at: Some(line.at),
         shown_at,
         lag: shown_at.map(|t| t - at),
-        fields,
+        fields: Vec::new(),
     })
 }
 
@@ -572,5 +593,38 @@ impl Report {
             if self.pass { "pass" } else { "fail" }
         );
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(seq: u64, at: f64, footprint: u64) -> State {
+        State {
+            seq,
+            at,
+            budget: Bytes(0),
+            paused: false,
+            games: Vec::new(),
+            footprint: Bytes(footprint),
+            pressure: "normal".into(),
+            last_resize: None,
+        }
+    }
+
+    #[test]
+    fn a_field_that_changes_late_in_the_window_is_counted() {
+        let states = [state(1, 0.0, 10), state(2, 1.0, 10), state(3, 1.9, 20)];
+        let trace = [(1, 0.1), (2, 1.1), (3, 2.0)];
+        let footprint = |end| {
+            fields(&states, &trace, 0.5, end)
+                .into_iter()
+                .find(|f| f.0 == "footprint")
+                .unwrap()
+                .1
+        };
+        assert!((footprint(5.0).unwrap() - 1.5).abs() < 1e-9);
+        assert_eq!(footprint(1.5), None);
     }
 }

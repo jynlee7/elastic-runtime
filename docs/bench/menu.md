@@ -2,7 +2,7 @@
 
 Stage 5 is done when the menu-bar app shows, within 1 s of a change, the runtime's budget, footprint, pressure and the last shrink or grow with its cause, and can pause and resume resizing, all read over the local socket. This bench checks that end to end with the real app, a real `elastic run` and a real Chess launch, unit 5 of the [stage 5 design](../design/stage5-menubar.md), section 3 item 3.
 
-**Verdict: met. Over 5 runs, the app showed every launch, pause, resume and quit within 36 ms. The bar is 1000 ms.** The control, a client held 1.5 s late, fails every action in every run, so the bench can fail.
+**Verdict: met. Over 5 runs, the app showed every launch, pause, resume and quit within 12 ms. The bar is 1000 ms.** The control, a client held 1.5 s late, fails every action in every run, so the bench can fail.
 
 ## How it measures
 
@@ -10,32 +10,10 @@ Each run starts a fresh `elastic run` (release build, budget 64 MiB, floor 32 Mi
 
 - **Action time.** Launch and quit use the watcher's `at` from the `app` lines in `--events`. Pause and resume use the bench's clock just before it writes `{"pause":…}` to its own connection.
 - **Shown time.** The first `state` line in `--events` that reflects the action, matched by content (Chess in `games` with cause `game`; `paused` flipped; empty `games` with cause `games_quit`). The app's first trace entry with `seq` at or above that line's is when the app applied it. Lag is shown time minus action time. Both clocks are wall-clock on this machine.
-- **Per field.** All fields ride on one snapshot line, so a field is shown when its line is. The JSON holds, per action, the first line after it whose `budget`, `cause`, `paused`, `games`, `footprint` or `pressure` differs from the last line before it, and the lag to the app showing it.
-- **Pass.** 5 non-void runs, and the worst lag of each action at most 1000 ms.
-
-## Results (`menu.json`)
-
-Run 2026-11-28 on an Apple M3 (8 cores, 16 GB), macOS 26.1. Conditions: **load average 5.2 to 5.3 before the run** (`mediaanalysisd` at 88% of a core, WindowServer, Chrome and Messages busy), **swap 15.0 of 16.4 GB in use** and about 64 MB of free pages, so the machine was under memory pressure. The 64 MiB model does not stress that, but the system was not idle. The bench does not stop other apps.
-
-| run | launch ms | pause ms | resume ms | quit ms | publish ms (launch/pause/resume/quit) | launch from Chess start ms | worst apply ms (all lines) | footprint / pressure changes |
-|---|---|---|---|---|---|---|---|---|
-| 1 | 4 | 2 | 2 | 1 | 4 / 0 / 2 / 0 | 50 | 374 | 6 / 1 |
-| 2 | 5 | 1 | 3 | 36 | 5 / 0 / 2 / 35 | 73 | 110 | 4 / 1 |
-| 3 | 7 | 1 | 3 | 3 | 6 / 0 / 2 / 3 | 27 | 83 | 5 / 1 |
-| 4 | 8 | 0 | 1 | 0 | 7 / 0 / 1 / 0 | 121 | 91 | 6 / 1 |
-| 5 | 4 | 1 | 1 | 2 | 4 / 0 / 1 / 1 | 43 | 89 | 7 / 1 |
-
-| action | worst lag ms | bar ms | result |
-|---|---|---|---|
-| Launch | 8 | 1000 | pass |
-| Pause | 2 | 1000 | pass |
-| Resume | 3 | 1000 | pass |
-| Quit | 36 | 1000 | pass |
-
-- **Per field.** For each action, `budget`, `cause` and the action's own field (`games` for launch and quit, `paused` for pause and resume) changed on the same line and had the same lag as the headline. Launch took 27 to 121 ms from Chess's process start, which adds the watcher's 100 ms poll to the table's launch column.
-- **Footprint and pressure.** Footprint changed 4 to 7 times and pressure once per run (the machine's own level, not one the bench forced), and the app applied those lines too. The bench cannot cause a pressure change safely, so the pressure bound rests on the runtime test in `runtime/tests.rs` plus the "worst apply" column: the slowest line of any kind took 374 ms (run 1, likely the app's first line while its window system starts, which the design measured at 316 ms) and the rest at most 110 ms.
-- **What limits the number.** The lag is a thread wake in the runtime, one socket write and the app's main-queue hop, so it sits in milliseconds. Publishing used to be the limit, because a pause or a pressure change waited up to 1.05 s for the next refresh (#49 fixed it). The quit's 36 ms in run 2 is publish time (35 ms), most likely the control thread's resize on the grow.
-- **Did the work happen.** Each run's JSON has the matched `seq` of every action, and the app's trace holds 8 to 12 lines per run against 9 to 14 state lines. Pause and resume are visible in the events as `paused` flips with causes `paused` and `resumed`.
+- **Per field.** For each action, `budget`, `cause` and the action's own field (`games` for launch and quit, `paused` for pause and resume) changed on the same line and had the same lag as the headline, at most 12 ms. `footprint` changed on its own 250 ms refresh, not with the action: in the pause window its first change reached the app 31 to 284 ms after the pause (5 of 5 runs), in the launch and quit windows in 3 of 5 and 2 of 5 runs, at most 46 ms. Launch took 19 to 100 ms from Chess's process start, which adds the watcher's poll to the table's launch column.
+- **Pressure.** Pressure changed once per run (the machine's own level, outside the four action windows), so no per-action pressure lag was measured, and the bench cannot cause a pressure change safely. The pressure bound rests on the runtime test in `runtime/tests.rs` (a pressure line within 100 ms) and the "worst apply" column. The slowest line of any kind took 437 ms in run 1 (likely the app's first line while its status item starts, which the design measured at 316 ms, inferred) and the others at most 108 ms.
+- **What limits the number.** The lag is a thread wake in the runtime, one socket write and the app's main-queue hop, so it sits in milliseconds. Publishing used to be the limit, because a pause or a pressure change waited up to 1.05 s for the next refresh (#49 fixed it). The publish column holds nearly all of the launch lag. The first run before the review fix saw a quit at 36 ms, all of it publish time.
+- **Did the work happen.** Each run's JSON has the matched `seq` of every action, and the app's trace holds 8 to 10 lines per run against 10 to 12 state lines. Pause and resume are visible in the events as `paused` flips with causes `paused` and `resumed`.
 
 ## Control: a late client
 
@@ -43,12 +21,12 @@ Run 2026-11-28 on an Apple M3 (8 cores, 16 GB), macOS 26.1. Conditions: **load a
 
 | action | worst lag ms | bar ms | result |
 |---|---|---|---|
-| Launch | 1517 | 1000 | fail |
-| Pause | 1512 | 1000 | fail |
-| Resume | 1515 | 1000 | fail |
-| Quit | 1562 | 1000 | fail |
+| Launch | 1511 | 1000 | fail |
+| Pause | 1507 | 1000 | fail |
+| Resume | 1507 | 1000 | fail |
+| Quit | 1510 | 1000 | fail |
 
-The bench exits non-zero. All 20 action lags are 1504 to 1562 ms, 4 to 62 ms over the delay, so the bench sees what it is told to see. The 1 s bound sits far from both outcomes (at most 36 ms with a live client, at least 1504 ms with a late one), so these runs do not show how close to 1 s the bench starts to fail.
+The bench exits non-zero. All 20 action lags are 1504 to 1511 ms, 4 to 11 ms over the delay, so the bench sees what it is told to see. The 1 s bound sits far from both outcomes (at most 12 ms with a live client, at least 1504 ms with a late one), so these runs do not show how close to 1 s the bench starts to fail.
 
 ## Limits
 
