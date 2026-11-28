@@ -121,7 +121,8 @@ impl Control<'_> {
         while !stop.load(Relaxed) {
             let now = Instant::now();
             let until_wake = wake.map_or(POLL, |at: Instant| at.saturating_duration_since(now));
-            match inputs.recv_timeout(until_wake.min(POLL)) {
+            let until_refresh = REFRESH.saturating_sub(refreshed.elapsed());
+            match inputs.recv_timeout(until_wake.min(POLL).min(until_refresh)) {
                 Ok(msg) => wake = self.handle(msg)?,
                 Err(RecvTimeoutError::Timeout) => {
                     if wake.is_some_and(|at| at <= Instant::now()) {

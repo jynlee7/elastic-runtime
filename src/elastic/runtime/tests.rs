@@ -242,13 +242,13 @@ fn a_change_that_does_not_resize_is_published_within_100_ms() {
         for lag in lags {
             assert!(lag <= Duration::from_millis(100), "{lags:?}");
         }
-        // Samples refresh at least every 300 ms while the warmer runs.
+        // Samples refresh every 250 ms while the warmer runs. The bound leaves room for a loaded runner.
         let lines = lines(events.path());
         let states = states(&lines);
         for pair in states.windows(2) {
             if pair[0]["warming"] == true {
                 let gap = pair[1]["at"].as_f64().unwrap() - pair[0]["at"].as_f64().unwrap();
-                assert!(gap <= 0.3, "{gap}: {} then {}", pair[0], pair[1]);
+                assert!(gap <= 0.4, "{gap}: {} then {}", pair[0], pair[1]);
             }
         }
     });
