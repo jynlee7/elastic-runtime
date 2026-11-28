@@ -36,6 +36,7 @@ import SwiftUI
                 Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
             }
         }
+        if !ok { close(fd) }
         return ok ? fd : nil
     }
 
@@ -44,8 +45,11 @@ import SwiftUI
             FileHandle.standardError.write(Data("connect to \(path) failed\n".utf8))
             return
         }
+        defer { close(fd) }
         let traceHandle = trace.flatMap { path -> FileHandle? in
-            FileManager.default.createFile(atPath: path, contents: nil)
+            if !FileManager.default.fileExists(atPath: path) {
+                FileManager.default.createFile(atPath: path, contents: nil)
+            }
             return FileHandle(forWritingAtPath: path)
         }
         _ = try? traceHandle?.seekToEnd()
