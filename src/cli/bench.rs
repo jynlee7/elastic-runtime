@@ -8,7 +8,7 @@ use std::{
 
 use elastic::{
     bench::{
-        pair, prefetch,
+        menu, pair, prefetch,
         preflight, resize,
         release::{self, Config, Mechanism},
         serve::{self, hot},
@@ -47,6 +47,10 @@ enum Bench {
     /// so a second process can allocate without swap growing, and grows back after the quit.
     /// Alternates main runs with `--paused` controls.
     Resize(ResizeArgs),
+    /// The stage 5 predicate end to end: the menu-bar app shows each launch, pause, resume and
+    /// quit within 1 s. Needs the app built by `menubar/make-app.sh` and a real Chess. With
+    /// `--client-delay` it is a control that must fail.
+    Menu(MenuArgs),
     /// Helper for `bench warm --hog`: holds and keeps writing anonymous memory until stdin
     /// closes.
     #[command(hide = true)]
@@ -239,6 +243,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         Bench::Synth(args) => run_synth(args),
         Bench::Pair(args) => run_pair(args),
         Bench::Resize(args) => run_resize(args),
+        Bench::Menu(args) => run_menu(args),
         Bench::Hog { mib } => Ok(warm::hog(Bytes(mib << 20))?),
         Bench::Alloc { mib, hold_ms } => Ok(pair::alloc(
             Bytes(mib << 20),
@@ -566,5 +571,55 @@ fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
     match report.verdict {
         pair::Verdict::Pass => Ok(()),
         verdict => Err(format!("verdict {verdict:?}; see the table").into()),
+    }
+}
+
+#[derive(clap::Args)]
+struct MenuArgs {
+    /// The app bundle, from `menubar/make-app.sh`.
+    #[arg(long, value_name = "PATH", default_value = "menubar/build/ElasticMenu.app")]
+    app: PathBuf,
+    /// Runs of launch, pause, resume and quit.
+    #[arg(long, default_value_t = menu::RUNS as u64, value_parser = clap::value_parser!(u64).range(1..))]
+    runs: u64,
+    /// The runtime's budget. The model is a small synthetic one that fits it.
+    #[arg(long, value_name = "MiB", default_value_t = 64)]
+    size: u64,
+    /// Control: the app reads through a relay that holds each line this long. The bench must fail.
+    #[arg(long, value_name = "ms", default_value_t = 0)]
+    client_delay: u64,
+    /// Also write the full report as JSON to this file.
+    #[arg(long, value_name = "PATH")]
+    json: Option<PathBuf>,
+}
+
+fn run_menu(args: MenuArgs) -> Result<(), Box<dyn Error>> {
+    let config = menu::Config {
+        app: args.app,
+        runs: args.runs as usize,
+        size: Bytes(args.size << 20),
+        delay: Duration::from_millis(args.client_delay),
+        exe: std::env::current_exe()?,
+        dir: std::env::temp_dir(),
+    };
+    let report = menu::run(&config, |r| match &r.void {
+        Some(v) => eprintln!("void: {v}"),
+        None => eprintln!(
+            "{}",
+            r.marks
+                .iter()
+                .map(|m| format!("{:?} {}", m.action, m.lag.map_or("never".into(), |l| format!("{:.0} ms", l * 1e3))))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    })?;
+    if let Some(path) = args.json {
+        fs::write(path, serde_json::to_string_pretty(&report)?)?;
+    }
+    writeln!(io::stdout(), "{}", report.to_markdown())?;
+    if report.pass {
+        Ok(())
+    } else {
+        Err("an action was shown later than 1 s, or never; see the table".into())
     }
 }

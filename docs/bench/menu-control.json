@@ -1,0 +1,760 @@
+{
+  "delay_ms": 1500,
+  "model_mib": 64,
+  "runs": [
+    {
+      "void": null,
+      "marks": [
+        {
+          "action": "launch",
+          "at": 1795863983.077805,
+          "seq": 5,
+          "line_at": 1795863983.089461,
+          "shown_at": 1795863984.594964,
+          "lag": 1.5171589851379395,
+          "fields": [
+            [
+              "budget",
+              1.5171589851379395
+            ],
+            [
+              "cause",
+              1.5171589851379395
+            ],
+            [
+              "paused",
+              null
+            ],
+            [
+              "games",
+              1.5171589851379395
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "pause",
+          "at": 1795863986.109049,
+          "seq": 7,
+          "line_at": 1795863986.109272,
+          "shown_at": 1795863987.618607,
+          "lag": 1.5095579624176025,
+          "fields": [
+            [
+              "budget",
+              1.5095579624176025
+            ],
+            [
+              "cause",
+              1.5095579624176025
+            ],
+            [
+              "paused",
+              1.5095579624176025
+            ],
+            [
+              "games",
+              null
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "resume",
+          "at": 1795863989.136425,
+          "seq": 9,
+          "line_at": 1795863989.14073,
+          "shown_at": 1795863990.646559,
+          "lag": 1.510133981704712,
+          "fields": [
+            [
+              "budget",
+              1.510133981704712
+            ],
+            [
+              "cause",
+              1.510133981704712
+            ],
+            [
+              "paused",
+              1.510133981704712
+            ],
+            [
+              "games",
+              null
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "quit",
+          "at": 1795863992.402795,
+          "seq": 10,
+          "line_at": 1795863992.402986,
+          "shown_at": 1795863993.9098458,
+          "lag": 1.5070507526397705,
+          "fields": [
+            [
+              "budget",
+              1.5070507526397705
+            ],
+            [
+              "cause",
+              1.5070507526397705
+            ],
+            [
+              "paused",
+              null
+            ],
+            [
+              "games",
+              1.5070507526397705
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        }
+      ],
+      "launch_from_start": 1.5503261089324951,
+      "state_lines": 11,
+      "trace_lines": 9,
+      "apply_lag_max": 1.5367531776428223,
+      "footprint_changes": 5,
+      "pressure_changes": 1
+    },
+    {
+      "void": null,
+      "marks": [
+        {
+          "action": "launch",
+          "at": 1795864000.841047,
+          "seq": 4,
+          "line_at": 1795864000.844166,
+          "shown_at": 1795864002.351536,
+          "lag": 1.5104889869689941,
+          "fields": [
+            [
+              "budget",
+              1.5104889869689941
+            ],
+            [
+              "cause",
+              1.5104889869689941
+            ],
+            [
+              "paused",
+              null
+            ],
+            [
+              "games",
+              1.5104889869689941
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "pause",
+          "at": 1795864003.858889,
+          "seq": 6,
+          "line_at": 1795864003.85905,
+          "shown_at": 1795864005.370023,
+          "lag": 1.5111339092254639,
+          "fields": [
+            [
+              "budget",
+              1.5111339092254639
+            ],
+            [
+              "cause",
+              1.5111339092254639
+            ],
+            [
+              "paused",
+              1.5111339092254639
+            ],
+            [
+              "games",
+              null
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "resume",
+          "at": 1795864006.885995,
+          "seq": 9,
+          "line_at": 1795864006.889078,
+          "shown_at": 1795864008.3991141,
+          "lag": 1.5131192207336426,
+          "fields": [
+            [
+              "budget",
+              1.5131192207336426
+            ],
+            [
+              "cause",
+              1.5131192207336426
+            ],
+            [
+              "paused",
+              1.5131192207336426
+            ],
+            [
+              "games",
+              null
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "quit",
+          "at": 1795864010.28644,
+          "seq": 10,
+          "line_at": 1795864010.32939,
+          "shown_at": 1795864011.8488421,
+          "lag": 1.5624022483825684,
+          "fields": [
+            [
+              "budget",
+              1.5624022483825684
+            ],
+            [
+              "cause",
+              1.5624022483825684
+            ],
+            [
+              "paused",
+              null
+            ],
+            [
+              "games",
+              1.5624022483825684
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        }
+      ],
+      "launch_from_start": 1.590928077697754,
+      "state_lines": 11,
+      "trace_lines": 10,
+      "apply_lag_max": 1.5520188808441162,
+      "footprint_changes": 4,
+      "pressure_changes": 1
+    },
+    {
+      "void": null,
+      "marks": [
+        {
+          "action": "launch",
+          "at": 1795864018.792043,
+          "seq": 5,
+          "line_at": 1795864018.794497,
+          "shown_at": 1795864020.305893,
+          "lag": 1.5138499736785889,
+          "fields": [
+            [
+              "budget",
+              1.5138499736785889
+            ],
+            [
+              "cause",
+              1.5138499736785889
+            ],
+            [
+              "paused",
+              null
+            ],
+            [
+              "games",
+              1.5138499736785889
+            ],
+            [
+              "footprint",
+              1.5138499736785889
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "pause",
+          "at": 1795864021.920658,
+          "seq": 8,
+          "line_at": 1795864021.920928,
+          "shown_at": 1795864023.428957,
+          "lag": 1.5082988739013672,
+          "fields": [
+            [
+              "budget",
+              1.5082988739013672
+            ],
+            [
+              "cause",
+              1.5082988739013672
+            ],
+            [
+              "paused",
+              1.5082988739013672
+            ],
+            [
+              "games",
+              null
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "resume",
+          "at": 1795864024.943173,
+          "seq": 10,
+          "line_at": 1795864024.946043,
+          "shown_at": 1795864026.455374,
+          "lag": 1.5122010707855225,
+          "fields": [
+            [
+              "budget",
+              1.5122010707855225
+            ],
+            [
+              "cause",
+              1.5122010707855225
+            ],
+            [
+              "paused",
+              1.5122010707855225
+            ],
+            [
+              "games",
+              null
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "quit",
+          "at": 1795864028.109969,
+          "seq": 12,
+          "line_at": 1795864028.110264,
+          "shown_at": 1795864029.614429,
+          "lag": 1.504460096359253,
+          "fields": [
+            [
+              "budget",
+              1.504460096359253
+            ],
+            [
+              "cause",
+              1.504460096359253
+            ],
+            [
+              "paused",
+              null
+            ],
+            [
+              "games",
+              1.504460096359253
+            ],
+            [
+              "footprint",
+              1.504460096359253
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        }
+      ],
+      "launch_from_start": 1.5679800510406494,
+      "state_lines": 13,
+      "trace_lines": 11,
+      "apply_lag_max": 1.5177581310272217,
+      "footprint_changes": 8,
+      "pressure_changes": 1
+    },
+    {
+      "void": null,
+      "marks": [
+        {
+          "action": "launch",
+          "at": 1795864036.564044,
+          "seq": 6,
+          "line_at": 1795864036.567739,
+          "shown_at": 1795864038.071167,
+          "lag": 1.5071229934692383,
+          "fields": [
+            [
+              "budget",
+              1.5071229934692383
+            ],
+            [
+              "cause",
+              1.5071229934692383
+            ],
+            [
+              "paused",
+              null
+            ],
+            [
+              "games",
+              1.5071229934692383
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "pause",
+          "at": 1795864039.583196,
+          "seq": 10,
+          "line_at": 1795864039.583286,
+          "shown_at": 1795864041.092811,
+          "lag": 1.509615182876587,
+          "fields": [
+            [
+              "budget",
+              1.509615182876587
+            ],
+            [
+              "cause",
+              1.509615182876587
+            ],
+            [
+              "paused",
+              1.509615182876587
+            ],
+            [
+              "games",
+              null
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "resume",
+          "at": 1795864042.605802,
+          "seq": 12,
+          "line_at": 1795864042.609373,
+          "shown_at": 1795864044.112822,
+          "lag": 1.5070199966430664,
+          "fields": [
+            [
+              "budget",
+              1.5070199966430664
+            ],
+            [
+              "cause",
+              1.5070199966430664
+            ],
+            [
+              "paused",
+              1.5070199966430664
+            ],
+            [
+              "games",
+              null
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "quit",
+          "at": 1795864045.780634,
+          "seq": 13,
+          "line_at": 1795864045.780875,
+          "shown_at": 1795864047.29326,
+          "lag": 1.5126261711120605,
+          "fields": [
+            [
+              "budget",
+              1.5126261711120605
+            ],
+            [
+              "cause",
+              1.5126261711120605
+            ],
+            [
+              "paused",
+              null
+            ],
+            [
+              "games",
+              1.5126261711120605
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        }
+      ],
+      "launch_from_start": 1.6144640445709229,
+      "state_lines": 14,
+      "trace_lines": 12,
+      "apply_lag_max": 1.5123851299285889,
+      "footprint_changes": 6,
+      "pressure_changes": 1
+    },
+    {
+      "void": null,
+      "marks": [
+        {
+          "action": "launch",
+          "at": 1795864054.240932,
+          "seq": 5,
+          "line_at": 1795864054.243037,
+          "shown_at": 1795864055.7463288,
+          "lag": 1.505396842956543,
+          "fields": [
+            [
+              "budget",
+              1.505396842956543
+            ],
+            [
+              "cause",
+              1.505396842956543
+            ],
+            [
+              "paused",
+              null
+            ],
+            [
+              "games",
+              1.505396842956543
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "pause",
+          "at": 1795864057.25428,
+          "seq": 6,
+          "line_at": 1795864057.25434,
+          "shown_at": 1795864058.766295,
+          "lag": 1.5120148658752441,
+          "fields": [
+            [
+              "budget",
+              1.5120148658752441
+            ],
+            [
+              "cause",
+              1.5120148658752441
+            ],
+            [
+              "paused",
+              1.5120148658752441
+            ],
+            [
+              "games",
+              null
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "resume",
+          "at": 1795864060.275439,
+          "seq": 10,
+          "line_at": 1795864060.279889,
+          "shown_at": 1795864061.79039,
+          "lag": 1.5149509906768799,
+          "fields": [
+            [
+              "budget",
+              1.5149509906768799
+            ],
+            [
+              "cause",
+              1.5149509906768799
+            ],
+            [
+              "paused",
+              1.5149509906768799
+            ],
+            [
+              "games",
+              null
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        },
+        {
+          "action": "quit",
+          "at": 1795864063.510858,
+          "seq": 11,
+          "line_at": 1795864063.511849,
+          "shown_at": 1795864065.0262508,
+          "lag": 1.515392780303955,
+          "fields": [
+            [
+              "budget",
+              1.515392780303955
+            ],
+            [
+              "cause",
+              1.515392780303955
+            ],
+            [
+              "paused",
+              null
+            ],
+            [
+              "games",
+              1.515392780303955
+            ],
+            [
+              "footprint",
+              null
+            ],
+            [
+              "pressure",
+              null
+            ]
+          ]
+        }
+      ],
+      "launch_from_start": 1.5943148136138916,
+      "state_lines": 12,
+      "trace_lines": 10,
+      "apply_lag_max": 1.5144269466400146,
+      "footprint_changes": 5,
+      "pressure_changes": 1
+    }
+  ],
+  "worst": [
+    [
+      "launch",
+      1.5171589851379395
+    ],
+    [
+      "pause",
+      1.5120148658752441
+    ],
+    [
+      "resume",
+      1.5149509906768799
+    ],
+    [
+      "quit",
+      1.5624022483825684
+    ]
+  ],
+  "pass": false
+}

@@ -508,14 +508,18 @@ fn resident_bytes(map: &FileMap) -> io::Result<Bytes> {
     Ok(Bytes((map.resident_pages()? * page_size()) as u64))
 }
 
-fn unix(t: SystemTime) -> f64 {
+pub(super) fn unix(t: SystemTime) -> f64 {
     t.duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
 }
 
 /// Calls `done` every `every` until it holds or `limit` passes. Returns when it first held.
-fn poll(limit: Duration, every: Duration, mut done: impl FnMut() -> bool) -> Option<SystemTime> {
+pub(super) fn poll(
+    limit: Duration,
+    every: Duration,
+    mut done: impl FnMut() -> bool,
+) -> Option<SystemTime> {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if done() {
@@ -531,7 +535,7 @@ fn is_chess(pid: i32) -> bool {
 }
 
 /// The pid of a Chess process that is not in `before`.
-fn find_new_chess(before: &HashSet<i32>) -> io::Result<Option<i32>> {
+pub(super) fn find_new_chess(before: &HashSet<i32>) -> io::Result<Option<i32>> {
     let deadline = Instant::now() + PID_LIMIT;
     while Instant::now() < deadline {
         let found = list_pids()?
@@ -546,7 +550,7 @@ fn find_new_chess(before: &HashSet<i32>) -> io::Result<Option<i32>> {
 }
 
 /// Quits every running Chess, so each run launches a fresh one.
-fn quit_running_chess() -> io::Result<()> {
+pub(super) fn quit_running_chess() -> io::Result<()> {
     for pid in list_pids()?.into_iter().filter(|&pid| is_chess(pid)) {
         Chess::arm(pid)?.quit()?;
     }
@@ -554,14 +558,14 @@ fn quit_running_chess() -> io::Result<()> {
 }
 
 /// A running Chess. Dropping it kills Chess if it still runs, so no exit path leaves it open.
-struct Chess {
+pub(super) struct Chess {
     pid: i32,
     exit: ExitWatch,
     gone: bool,
 }
 
 impl Chess {
-    fn arm(pid: i32) -> io::Result<Self> {
+    pub(super) fn arm(pid: i32) -> io::Result<Self> {
         Ok(Self {
             pid,
             exit: ExitWatch::arm(pid)?,
@@ -573,7 +577,7 @@ impl Chess {
     /// Chess was still running 5 s after the request started, in which case `osascript` and Chess
     /// are killed. One deadline covers both, so a hung Apple Event cannot stall for its own
     /// 120 s timeout.
-    fn quit(mut self) -> io::Result<Option<SystemTime>> {
+    pub(super) fn quit(mut self) -> io::Result<Option<SystemTime>> {
         let deadline = Instant::now() + QUIT_LIMIT;
         let mut request = Command::new("osascript")
             .args(["-e", "tell application \"Chess\" to quit"])
