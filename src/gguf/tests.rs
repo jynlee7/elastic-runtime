@@ -190,9 +190,9 @@ fn overlap_is_an_error() {
 #[test]
 fn touching_spans_and_empty_tensors_are_fine() {
     let bytes = GgufBuilder::new()
-        .tensor("a", GgmlType::F32, &[8])
-        .tensor_at("b", GgmlType::F32, &[8], 32)
-        .tensor_at("empty", GgmlType::F32, &[0], 16)
+        .tensor("a", GgmlType::F32, &[16])
+        .tensor_at("b", GgmlType::F32, &[8], 64)
+        .tensor_at("empty", GgmlType::F32, &[0], 32)
         .build();
     assert_eq!(parse_bytes(&bytes).unwrap().len(), 3);
 }

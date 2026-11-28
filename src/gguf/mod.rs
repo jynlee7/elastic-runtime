@@ -256,8 +256,10 @@ pub fn parse_reader<R: Read + Seek>(mut r: R, file_len: u64) -> Result<ModelInde
         match (key.as_str(), ty) {
             ("general.alignment", TY_U32) => {
                 alignment = u64::from(rd.u32()?);
-                if alignment == 0 {
-                    return Err(GgufError::BadMetadata("general.alignment is zero"));
+                if !alignment.is_power_of_two() {
+                    return Err(GgufError::BadMetadata(
+                        "general.alignment is not a power of two",
+                    ));
                 }
             }
             ("general.alignment", _) => {
@@ -329,6 +331,12 @@ pub fn parse_reader<R: Read + Seek>(mut r: R, file_len: u64) -> Result<ModelInde
             end: u64::MAX,
             file_len,
         };
+        if t.rel_offset % alignment != 0 {
+            return Err(GgufError::BadTensor {
+                tensor: t.name,
+                why: "offset is not a multiple of the alignment",
+            });
+        }
         let offset = data_start
             .checked_add(t.rel_offset)
             .ok_or_else(|| span_err(&t.name))?;
