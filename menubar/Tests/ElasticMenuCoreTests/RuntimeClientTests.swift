@@ -47,6 +47,13 @@ private final class Events: @unchecked Sendable {
     }
 }
 
+private func isMarked(_ id: String, _ marked: Bool) -> (RuntimeEvent) -> Bool {
+    {
+        if case .state(let s) = $0 { return s.candidates.first { $0.bundleId == id }?.marked == marked }
+        return false
+    }
+}
+
 private func isPaused(_ paused: Bool) -> (RuntimeEvent) -> Bool {
     { if case .state(let s) = $0 { return s.paused == paused } else { return false } }
 }
@@ -66,6 +73,39 @@ final class RuntimeClientTests: XCTestCase {
         let paused = try XCTUnwrap(events.wait(isPaused(true)), "pause was not acknowledged by a state line")
         client.setPaused(false)
         XCTAssertNotNil(events.wait(after: paused, isPaused(false)), "resume was not acknowledged")
+    }
+
+    func testMarkingAndUnmarkingAnAppRoundTrips() throws {
+        let server = try FakeServer()
+        defer { server.stop() }
+        try server.start()
+        let events = Events()
+        let client = RuntimeClient(path: server.path, retry: 0.2, onEvent: events.add)
+        client.start()
+        defer { client.stop() }
+        let steam = "com.valvesoftware.steam"
+
+        XCTAssertNotNil(events.wait(isMarked(steam, false)), "no candidate list on connect")
+        client.setGame(bundleId: steam, treat: true)
+        let marked = try XCTUnwrap(events.wait(isMarked(steam, true)), "the mark was not acknowledged")
+        client.setGame(bundleId: steam, treat: false)
+        XCTAssertNotNil(events.wait(after: marked, isMarked(steam, false)), "the unmark was not acknowledged")
+    }
+
+    /// The probe server closes the connection on a request the runtime would reject.
+    func testAMalformedRequestClosesTheConnectionAndTheClientReconnects() throws {
+        let server = try FakeServer()
+        defer { server.stop() }
+        try server.start()
+        let events = Events()
+        let client = RuntimeClient(path: server.path, retry: 0.2, onEvent: events.add)
+        client.start()
+        defer { client.stop() }
+        let first = try XCTUnwrap(events.wait { if case .state = $0 { true } else { false } })
+
+        client.setGame(bundleId: "not a bundle id", treat: true)
+        let down = try XCTUnwrap(events.wait(after: first) { if case .disconnected = $0 { true } else { false } })
+        XCTAssertNotNil(events.wait(after: down) { if case .state = $0 { true } else { false } })
     }
 
     func testReconnectsAfterTheRuntimeRestarts() throws {

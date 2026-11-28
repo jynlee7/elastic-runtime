@@ -23,12 +23,16 @@ final class RuntimeStateTests: XCTestCase {
             state,
             RuntimeState(
                 seq: 7, at: 1_700_000_001.5, budget: 2048 * mib, full: 6144 * mib, floor: 2048 * mib,
-                footprint: 1536 * mib, pressure: .warn, paused: false, games: ["Chess"],
+                footprint: 1536 * mib, pressure: .warn, paused: false, games: ["Chess", "Steam"],
+                candidates: [
+                    .init(bundleId: "com.apple.TextEdit", name: "TextEdit", marked: false),
+                    .init(bundleId: "com.valvesoftware.steam", name: "Steam", marked: true),
+                ],
                 lastResize: .init(at: 1_700_000_001.0, from: 6144 * mib, to: 2048 * mib, cause: .game("Chess"))))
         XCTAssertEqual(
             state.rows,
             [
-                "Budget 2.0 of 6.0 GiB", "Footprint 1.5 GiB", "Memory pressure warn", "Playing Chess",
+                "Budget 2.0 of 6.0 GiB", "Footprint 1.5 GiB", "Memory pressure warn", "Playing Chess, Steam",
                 "Last resize shrank for Chess",
             ])
     }
@@ -36,10 +40,17 @@ final class RuntimeStateTests: XCTestCase {
     /// Every field the app reads must fail the decode when the runtime renames it.
     func testRenamingAnyReadFieldFails() throws {
         let object = try fixtureObject()
-        for key in ["seq", "at", "budget", "full", "floor", "footprint", "pressure", "paused", "games", "last_resize"] {
+        for key in ["seq", "at", "budget", "full", "floor", "footprint", "pressure", "paused", "games", "candidates", "last_resize"] {
             var renamed = object
             renamed["\(key)_renamed"] = renamed.removeValue(forKey: key)
             XCTAssertThrowsError(try decode(renamed), "renaming \(key) must fail")
+        }
+        for key in ["bundle_id", "name", "marked"] {
+            var root = object
+            var list = try XCTUnwrap(root["candidates"] as? [[String: Any]])
+            list[0]["\(key)_renamed"] = list[0].removeValue(forKey: key)
+            root["candidates"] = list
+            XCTAssertThrowsError(try decode(root), "renaming candidates.\(key) must fail")
         }
         for (path, keys) in [("last_resize", ["at", "from", "to", "cause"]), ("last_resize.cause", ["kind", "name"])] {
             for key in keys {
@@ -81,6 +92,12 @@ final class RuntimeStateTests: XCTestCase {
             XCTAssertEqual(cause.menuText, text)
         }
         XCTAssertThrowsError(try JSONDecoder().decode(RuntimeState.Cause.self, from: Data(#"{"kind":"new"}"#.utf8)))
+    }
+
+    func testCandidatesMayBeEmpty() throws {
+        var object = try fixtureObject()
+        object["candidates"] = []
+        XCTAssertEqual(try decode(object).candidates, [])
     }
 
     func testPausedTitleAndLabel() throws {

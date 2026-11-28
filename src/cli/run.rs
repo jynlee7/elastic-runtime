@@ -5,6 +5,7 @@ use elastic::{
         Config,
         runtime::{self, EventLog, Msg, Options},
         script, signal,
+        games,
         socket::{self, Publisher, Server},
     },
     launches::{self, GameRules},
@@ -40,6 +41,10 @@ pub struct Args {
     /// A bundle id to treat as a game, besides the apps in the game category.
     #[arg(long, value_name = "bundle-id")]
     game: Vec<String>,
+    /// Keep the apps marked as games from the menu in this file. Default:
+    /// `~/Library/Application Support/elastic/games.json`.
+    #[arg(long, value_name = "path")]
+    games_file: Option<PathBuf>,
     /// Start with the controller paused, so it never resizes.
     #[arg(long)]
     paused: bool,
@@ -56,6 +61,25 @@ pub struct Args {
     /// Take app and pressure changes from this script, not from the system. For tests.
     #[arg(long, hide = true)]
     script: Option<PathBuf>,
+}
+
+/// The marked apps in `path`. A file that cannot be read is reported and ignored, and an invalid
+/// one is first moved aside so the next save does not overwrite it.
+fn load_marked(path: &std::path::Path) -> games::Marked {
+    match games::load(path) {
+        Ok(marked) => marked,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                match games::set_aside(path) {
+                    Ok(bad) => eprintln!("elastic: {} is not valid ({e}); moved to {}", path.display(), bad.display()),
+                    Err(rename) => eprintln!("elastic: {} is not valid ({e}) and cannot be moved: {rename}", path.display()),
+                }
+            } else {
+                eprintln!("elastic: cannot read {}: {e}", path.display());
+            }
+            games::Marked::new()
+        }
+    }
 }
 
 /// A duration in seconds, finite and not negative.
@@ -78,6 +102,11 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     if floor > full {
         return Err("--floor exceeds --budget".into());
     }
+    let games_file = match args.games_file {
+        Some(path) => path,
+        None => games::default_path()?,
+    };
+    let marked = load_marked(&games_file);
     let options = Options {
         config: Config {
             full,
@@ -88,6 +117,8 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         },
         hold: args.hold,
         paused: args.paused,
+        games_file: Some(games_file),
+        marked,
     };
 
     let (tx, inputs) = mpsc::channel();

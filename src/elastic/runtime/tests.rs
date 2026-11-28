@@ -41,6 +41,8 @@ fn options(hold: bool) -> Options {
         },
         hold,
         paused: false,
+        games_file: None,
+        marked: Marked::new(),
     }
 }
 

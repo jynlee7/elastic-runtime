@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use super::games::{BundleId, Marked, Treat};
 use crate::{
     launches::{App, AppsChanged},
     stats::{Bytes, PressureLevel},
@@ -33,6 +34,17 @@ pub enum Input {
     Tick,
     /// From the stage 5 menu. A paused controller targets `full` and ignores games and pressure.
     Pause(bool),
+    /// From the stage 5 menu. Marks or unmarks an app as a game, and takes effect at once.
+    Treat(Treat),
+}
+
+/// An app the menu can mark as a game: a running app that declares no game category, or a marked
+/// app that is not running, so the user can unmark it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Candidate {
+    pub bundle_id: BundleId,
+    pub name: String,
+    pub marked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -84,7 +96,11 @@ enum Phase {
 
 pub struct Controller {
     cfg: Config,
-    /// Running apps with `is_game`, as of the last `Input::Apps`.
+    /// Every running app with a bundle id or not, as of the last `Input::Apps`.
+    running: Vec<App>,
+    /// The apps the user marked. Persisting them is the caller's job.
+    marked: Marked,
+    /// The running apps that count as games: declared by their bundle, or marked.
     games: Vec<App>,
     pressure: PressureLevel,
     phase: Phase,
@@ -93,8 +109,15 @@ pub struct Controller {
 impl Controller {
     /// Starts at `full`.
     pub fn new(cfg: Config) -> Self {
+        Self::with_marked(cfg, Marked::new())
+    }
+
+    /// Starts at `full` with these apps already marked.
+    pub fn with_marked(cfg: Config, marked: Marked) -> Self {
         Self {
             cfg,
+            running: Vec::new(),
+            marked,
             games: Vec::new(),
             pressure: PressureLevel::Normal,
             phase: Phase::Full,
@@ -107,11 +130,21 @@ impl Controller {
         let mut resumed = false;
         match input {
             Input::Apps(changed) => {
-                self.games = changed
-                    .running
-                    .into_iter()
-                    .filter(|app| app.is_game)
-                    .collect();
+                self.running = changed.running;
+                self.update_games();
+            }
+            Input::Treat(Treat { bundle_id, treat }) => {
+                if treat {
+                    let name = self
+                        .running
+                        .iter()
+                        .find(|app| app.bundle_id.as_deref() == Some(bundle_id.as_str()))
+                        .map_or_else(|| bundle_id.to_string(), |app| app.name.clone());
+                    self.marked.insert(bundle_id, name);
+                } else {
+                    self.marked.remove(&bundle_id);
+                }
+                self.update_games();
             }
             Input::Pressure(level) => self.pressure = level,
             Input::Tick => {}
@@ -143,12 +176,64 @@ impl Controller {
         &self.games
     }
 
+    /// The apps the user marked.
+    pub fn marked(&self) -> &Marked {
+        &self.marked
+    }
+
+    /// What the menu can mark, sorted by name. A running app that declares a game category is not
+    /// listed, so the user cannot unmark it.
+    pub fn candidates(&self) -> Vec<Candidate> {
+        let id = |app: &App| app.bundle_id.clone()?.try_into().ok();
+        let running: Vec<BundleId> = self.running.iter().filter_map(id).collect();
+        let mut list: Vec<Candidate> = self
+            .running
+            .iter()
+            .filter(|app| !app.is_game)
+            .filter_map(|app| {
+                let bundle_id = id(app)?;
+                Some(Candidate {
+                    marked: self.marked.contains_key(&bundle_id),
+                    bundle_id,
+                    name: app.name.clone(),
+                })
+            })
+            .chain(
+                self.marked
+                    .iter()
+                    .filter(|(bundle_id, _)| !running.contains(bundle_id))
+                    .map(|(bundle_id, name)| Candidate {
+                        bundle_id: bundle_id.clone(),
+                        name: name.clone(),
+                        marked: true,
+                    }),
+            )
+            .collect();
+        list.sort_by(|a, b| (&a.name, &a.bundle_id).cmp(&(&b.name, &b.bundle_id)));
+        list.dedup_by(|a, b| a.bundle_id == b.bundle_id);
+        list
+    }
+
     pub fn paused(&self) -> bool {
         self.phase == Phase::Paused
     }
 
     pub fn pressure(&self) -> PressureLevel {
         self.pressure
+    }
+
+    fn update_games(&mut self) {
+        self.games =
+            self.running
+                .iter()
+                .filter(|app| {
+                    app.is_game
+                        || app.bundle_id.as_ref().is_some_and(|id| {
+                            self.marked.keys().any(|marked| marked.as_str() == id)
+                        })
+                })
+                .cloned()
+                .collect();
     }
 
     fn budget(&self) -> Bytes {

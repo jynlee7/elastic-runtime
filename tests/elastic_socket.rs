@@ -71,6 +71,8 @@ impl Runtime {
             .arg(dir.join("script"))
             .arg("--socket")
             .arg(socket)
+            .arg("--games-file")
+            .arg(dir.join("games.json"))
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -263,6 +265,11 @@ fn a_line_that_is_not_a_request_closes_the_connection() {
         "nonsense\n",
         "{\"pause\":true,\"extra\":1}\n",
         "{\"pause\":\"yes\"}\n",
+        "{\"game\":true}\n",
+        "{\"game\":{\"bundle_id\":\"com.a\"}}\n",
+        "{\"game\":{\"bundle_id\":\"not an id\",\"treat\":true}}\n",
+        "{\"game\":{\"bundle_id\":\"com.a\",\"treat\":true,\"x\":1}}\n",
+        "{\"pause\":true,\"game\":{\"bundle_id\":\"com.a\",\"treat\":true}}\n",
     ] {
         let mut client = Client::new(connect(&socket, None));
         client.next().unwrap();
@@ -360,6 +367,8 @@ fn spawn_on(model: &TempFile, dir: &Dir, socket: &Path, events: &Path) -> Spawne
             .arg(events)
             .arg("--socket")
             .arg(socket)
+            .arg("--games-file")
+            .arg(dir.join("games.json"))
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -466,4 +475,82 @@ fn a_path_that_is_not_a_socket_is_an_error_and_left_alone() {
             .file_type()
             .is_symlink()
     );
+}
+
+const NOTES: &str = "{\"wait_ms\": 300, \"launch\": \"Notes\", \"bundle_id\": \"com.apple.Notes\", \"game\": false}\n";
+
+fn candidate_marked(line: &Value, id: &str) -> Option<bool> {
+    line["candidates"]
+        .as_array()?
+        .iter()
+        .find(|c| c["bundle_id"] == id)
+        .map(|c| c["marked"].as_bool().unwrap())
+}
+
+fn saved_ids(dir: &Dir) -> Vec<String> {
+    let file: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("games.json")).unwrap()).unwrap();
+    file["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["bundle_id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn marking_a_running_app_shrinks_now_and_survives_a_restart() {
+    let (model, dir) = (model(), Dir::new());
+    let socket = dir.join("s.sock");
+    let mut runtime = Runtime::spawn(&model, &dir, &socket, NOTES);
+    let mut client = Client::new(connect(&socket, None));
+
+    let (listed, _) = client.until(|l| candidate_marked(l, "com.apple.Notes").is_some());
+    assert_eq!(candidate_marked(&listed, "com.apple.Notes"), Some(false));
+    assert_eq!(listed["games"], serde_json::json!([]));
+    assert_eq!(listed["budget"], 64 << 20);
+
+    let before = unix_now();
+    client.send("{\"game\":{\"bundle_id\":\"com.apple.Notes\",\"treat\":true}}\n");
+    let (shrunk, got) = client.until(|l| cause(l) == "game");
+    assert_eq!(shrunk["last_resize"]["cause"]["name"], "Notes");
+    assert_eq!(shrunk["budget"], 8 << 20);
+    assert_eq!(shrunk["games"], serde_json::json!(["Notes"]));
+    assert_eq!(candidate_marked(&shrunk, "com.apple.Notes"), Some(true));
+    assert!(secs(got) - before < 1.0, "mark lag");
+    // The file is written before the line that shows the mark.
+    assert_eq!(saved_ids(&dir), ["com.apple.Notes"]);
+    runtime.terminate();
+
+    // A new runtime reads the file, so Notes shrinks it with no request.
+    let mut runtime = Runtime::spawn(&model, &dir, &socket, NOTES);
+    let mut client = Client::new(connect(&socket, None));
+    let (shrunk, _) = client.until(|l| cause(l) == "game");
+    assert_eq!(shrunk["last_resize"]["cause"]["name"], "Notes");
+
+    client.send("{\"game\":{\"bundle_id\":\"com.apple.Notes\",\"treat\":false}}\n");
+    let (grown, _) = client.until(|l| cause(l) == "games_quit");
+    assert_eq!(grown["budget"], 64 << 20);
+    assert_eq!(candidate_marked(&grown, "com.apple.Notes"), Some(false));
+    assert!(saved_ids(&dir).is_empty());
+    runtime.terminate();
+}
+
+#[test]
+fn a_corrupt_games_file_is_set_aside_and_the_runtime_starts_empty() {
+    let (model, dir) = (model(), Dir::new());
+    let socket = dir.join("s.sock");
+    fs::write(dir.join("games.json"), "{ not json").unwrap();
+    let mut runtime = Runtime::spawn(&model, &dir, &socket, NOTES);
+    let mut client = Client::new(connect(&socket, None));
+    let (listed, _) = client.until(|l| candidate_marked(l, "com.apple.Notes").is_some());
+    assert_eq!(candidate_marked(&listed, "com.apple.Notes"), Some(false));
+    assert_eq!(
+        fs::read_to_string(dir.join("games.json.bad")).unwrap(),
+        "{ not json"
+    );
+    client.send("{\"game\":{\"bundle_id\":\"com.apple.Notes\",\"treat\":true}}\n");
+    client.until(|l| cause(l) == "game");
+    assert_eq!(saved_ids(&dir), ["com.apple.Notes"]);
+    runtime.terminate();
 }

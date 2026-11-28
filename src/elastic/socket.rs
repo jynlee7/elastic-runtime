@@ -29,18 +29,30 @@ use std::{
 
 use serde::Deserialize;
 
-use super::runtime::Msg;
+use super::{games::Treat, runtime::Msg};
 
 /// How long a writer waits for a new line before it checks whether its client left.
 const WRITER_POLL: Duration = Duration::from_millis(200);
 /// The longest request line. A longer one closes the connection.
 const MAX_REQUEST: u64 = 1024;
 
-/// Client to server, one JSON object per line.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Request {
-    pub pause: bool,
+/// Client to server, one JSON object per line with exactly one key.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Request {
+    /// `{"pause":true}`
+    Pause(bool),
+    /// `{"game":{"bundle_id":"com.apple.TextEdit","treat":true}}`
+    Game(Treat),
+}
+
+impl From<Request> for Msg {
+    fn from(request: Request) -> Self {
+        match request {
+            Request::Pause(paused) => Self::Pause(paused),
+            Request::Game(treat) => Self::Treat(treat),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -198,7 +210,7 @@ fn serve(stream: &UnixStream, publisher: &Publisher, inputs: &Sender<Msg>) {
     let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
-/// Sends each request as a `Msg::Pause`. A line that is not a [`Request`] ends the loop, so the
+/// Sends each request as a `Msg`. A line that is not a [`Request`] ends the loop, so the
 /// control thread sees only typed messages.
 fn read_requests(stream: UnixStream, inputs: &Sender<Msg>) {
     let mut reader = BufReader::new(stream);
@@ -211,8 +223,12 @@ fn read_requests(stream: UnixStream, inputs: &Sender<Msg>) {
             break;
         }
         match serde_json::from_str::<Request>(&line) {
-            Ok(request) if inputs.send(Msg::Pause(request.pause)).is_ok() => {}
-            _ => break,
+            Ok(request) => {
+                if inputs.send(request.into()).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
         }
     }
     let _ = reader.get_ref().shutdown(std::net::Shutdown::Both);
@@ -230,5 +246,30 @@ fn write_states(mut stream: &UnixStream, publisher: &Publisher, gone: &AtomicBoo
             return;
         }
         seen = latest.seq;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_have_exactly_one_known_key() {
+        let parse = |text| serde_json::from_str::<Request>(text).ok();
+        assert_eq!(parse(r#"{"pause":true}"#), Some(Request::Pause(true)));
+        let game = parse(r#"{"game":{"bundle_id":"com.apple.TextEdit","treat":false}}"#);
+        assert!(matches!(game, Some(Request::Game(t)) if !t.treat));
+        for bad in [
+            r#"{}"#,
+            r#"{"pause":"yes"}"#,
+            r#"{"pause":true,"extra":1}"#,
+            r#"{"pause":true,"game":{"bundle_id":"a","treat":true}}"#,
+            r#"{"game":true}"#,
+            r#"{"game":{"bundle_id":"a b","treat":true}}"#,
+            r#"{"game":{"bundle_id":"a"}}"#,
+            r#"{"other":1}"#,
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
     }
 }

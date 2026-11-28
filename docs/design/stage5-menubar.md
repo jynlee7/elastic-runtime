@@ -8,7 +8,7 @@ PLAN's predicate: a menu-bar icon shows the budget, footprint, pressure, and las
 
 Each line is a full snapshot, never a diff, so a client that misses lines loses nothing. The wire bytes are the `--events` `state` lines, `{"line":"state","seq":…}`, and the control thread serializes each line once for both outputs.
 
-The app reads ten fields: `seq`, `at`, `budget`, `full`, `floor`, `footprint`, `pressure`, `paused`, `games`, and `last_resize`. Swift's `Decodable` skips unknown keys, so new fields do not break an older app. One table turns a `Cause` into menu text:
+The app reads these fields (`candidates` came with section 5): `seq`, `at`, `budget`, `full`, `floor`, `footprint`, `pressure`, `paused`, `games`, and `last_resize`. Swift's `Decodable` skips unknown keys, so new fields do not break an older app. One table turns a `Cause` into menu text:
 
 | `cause.kind` | Menu text |
 |---|---|
@@ -115,3 +115,37 @@ Riskiest first. Each PR ends in a check.
 3. **`feat(elastic): state socket with subscribe and pause`.** `Publisher`, the socket lifecycle, `--socket`, and stamping for script steps without `at`. *Check.* `tests/elastic_socket.rs` passes, including a client with a 1 KiB `SO_RCVBUF` that reads nothing until the server's writer blocks, then drains. It must receive fewer lines than were published, and its last line must carry the latest `seq`. The test also covers two `elastic run` processes started together on one path, where exactly one binds and the other exits with an error.
 4. **`feat(menubar): show runtime state and pause from the menu`.** The decoder, the cause table, the pause item, reconnecting every 1 s while the runtime is down, and the contract fixture. *Check.* `swift test` decodes the Rust-generated fixture and fails when a field the app reads is renamed.
 5. **`feat(bench): elastic bench menu`.** *Check.* The bench passes on the M3 and writes `docs/bench/menu.md`. Stage 5 is checked off in PLAN only on this result.
+
+## 5. Treat an app as a game
+
+Many Steam titles, Windows ports and the Riot Client declare no `LSApplicationCategoryType`, so they never shrink the runtime. `--game <bundle-id>` fixes the list at startup. The menu gets a **Treat as game** submenu that edits a list the runtime keeps in a file.
+
+### Data shapes
+
+```rust
+/// Validated where text enters: 1 to 255 of letters, digits, `.`, `-`, `_`.
+pub struct BundleId(String);
+pub struct Treat { pub bundle_id: BundleId, pub treat: bool }
+pub type Marked = BTreeMap<BundleId, String>; // bundle id -> name to show while not running
+
+pub enum Request { Pause(bool), Game(Treat) }            // socket, one key per line
+pub enum Input { /* … */ Treat(Treat) }                   // controller
+pub struct Candidate { bundle_id: BundleId, name: String, marked: bool } // state line
+```
+
+- **The controller owns the marks.** It keeps every running app (`running`) and the `Marked` set, and derives `games` from them: a running app is a game when its bundle declares it (category or `--game`) or its bundle id is marked. The watcher's `is_game` stays the declared answer. Re-evaluating on `Input::Treat` and on `Input::Apps` is one function, so marking a running app shrinks now with cause `game` naming it, and unmarking goes through the usual grace and grows with `games_quit`. Rejected: marking inside the watcher, which would need a second channel into the watcher thread and could not re-evaluate apps already running.
+- **State line.** One new field, `candidates`: the running apps that have a bundle id and declare no game, plus the marked apps that are not running, each `{bundle_id, name, marked}`, once per bundle id, sorted by name. A client that misses lines loses nothing, as with every field. Running games that declare a category are not candidates, because the runtime cannot unmark them. The existing `games` row still names them. Apps with no bundle id cannot be marked.
+- **Request.** `{"game":{"bundle_id":"com.apple.TextEdit","treat":true}}`. A line is a `Request` only with exactly one known key and every field of the right type, and a bundle id that parses. Anything else closes the connection, as for pause. Marking twice, or unmarking an unmarked app, changes nothing, and `differs` writes no line.
+- **Menu.** The submenu lists `candidates` as toggles, so a marked app shows a checkmark. A marked app that is not running stays listed (by the name saved when it was marked) so the user can unmark it. With no candidates it shows a disabled "No other apps running". A marked app that runs also appears in the "Playing …" row.
+
+### Persistence
+
+The runtime owns the file and its control thread is the only writer, as the controller owns pause. Path: `~/Library/Application Support/elastic/games.json`, because the choice is per user and must survive reboots, which the socket's temp dir does not. `elastic run --games-file <path>` overrides it, for tests and the bench.
+
+```json
+{"games":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit"}]}
+```
+
+- **Write.** After each `Input::Treat`, before the state line that shows it, the control thread writes a temp file beside the target, syncs it, and renames it over the target, so a client that sees the mark can restart the runtime and find it. A failed write is reported on stderr and the mark stays in memory. The runtime does not exit over a menu click.
+- **Read.** Once at startup. A missing file is an empty set. A file that is not valid (bad JSON, a bad bundle id) is moved to `games.json.bad`, reported on stderr, and replaced by an empty set, so the next save cannot destroy what the user wrote. Any other read error is reported and ignored.
+- **`--game` flags** stay declared games, merged by the watcher as before. They are not in the file and the menu cannot unmark them.

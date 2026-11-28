@@ -10,7 +10,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::super::Cause;
+use super::super::{Candidate, Cause};
 use crate::{
     launches::{AppEvent, unix_seconds},
     stats::{Bytes, PressureLevel},
@@ -30,6 +30,8 @@ pub struct RuntimeState {
     pub pressure: PressureLevel,
     pub paused: bool,
     pub games: Vec<String>,
+    /// The apps the menu can mark as games, each with whether it is marked.
+    pub candidates: Vec<Candidate>,
     pub last_resize: Option<ResizeRecord>,
     pub warming: bool,
 }
@@ -139,12 +141,17 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
+    use crate::elastic::games::BundleId;
     const MIB: u64 = 1 << 20;
 
     const FIXTURE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/menubar/Tests/fixtures/state.json"
     );
+
+    fn id(text: &str) -> BundleId {
+        text.to_owned().try_into().unwrap()
+    }
 
     /// The line the menu-bar app's contract test decodes. It comes from the real serializer, so
     /// renaming or retyping a field here fails this test until the fixture is regenerated, and
@@ -162,7 +169,19 @@ mod tests {
             footprint: Bytes(1536 * MIB),
             pressure: PressureLevel::Warn,
             paused: false,
-            games: vec!["Chess".into()],
+            games: vec!["Chess".into(), "Steam".into()],
+            candidates: vec![
+                Candidate {
+                    bundle_id: id("com.apple.TextEdit"),
+                    name: "TextEdit".into(),
+                    marked: false,
+                },
+                Candidate {
+                    bundle_id: id("com.valvesoftware.steam"),
+                    name: "Steam".into(),
+                    marked: true,
+                },
+            ],
             last_resize: Some(ResizeRecord {
                 at: at(1_700_000_001.0),
                 from: Bytes(6144 * MIB),
