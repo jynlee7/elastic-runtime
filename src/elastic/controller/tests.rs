@@ -425,3 +425,20 @@ fn candidates_are_sorted_and_list_each_app_once() {
         [candidate("Atom", true), candidate("Zed", false)]
     );
 }
+
+#[test]
+fn copies_of_one_bundle_with_different_names_list_once() {
+    let mut s = Script::new();
+    let mut copy = app(2, "Zed Z", false);
+    copy.bundle_id = Some("com.example.Zed".into());
+    let mut between = app(3, "Zed M", false);
+    between.bundle_id = Some("com.example.M".into());
+    s.step(0, apps(vec![app(1, "Zed", false), between, copy]));
+    let ids: Vec<_> = s
+        .controller
+        .candidates()
+        .into_iter()
+        .map(|c| c.bundle_id.to_string())
+        .collect();
+    assert_eq!(ids, ["com.example.Zed", "com.example.M"]);
+}

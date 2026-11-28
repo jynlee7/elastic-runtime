@@ -554,3 +554,17 @@ fn a_corrupt_games_file_is_set_aside_and_the_runtime_starts_empty() {
     assert_eq!(saved_ids(&dir), ["com.apple.Notes"]);
     runtime.terminate();
 }
+
+#[test]
+fn a_games_file_that_cannot_be_set_aside_stops_startup_and_stays_intact() {
+    let (model, dir) = (model(), Dir::new());
+    fs::write(dir.join("games.json"), "{ not json").unwrap();
+    fs::create_dir(dir.join("games.json.bad")).unwrap();
+    let mut runtime = Runtime::spawn(&model, &dir, &dir.join("s.sock"), "");
+    wait_for("the exit", || runtime.0.try_wait().unwrap().is_some());
+    assert_eq!(runtime.0.try_wait().unwrap().unwrap().code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(dir.join("games.json")).unwrap(),
+        "{ not json"
+    );
+}

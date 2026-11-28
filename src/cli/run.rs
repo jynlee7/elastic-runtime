@@ -63,22 +63,17 @@ pub struct Args {
     script: Option<PathBuf>,
 }
 
-/// The marked apps in `path`. A file that cannot be read is reported and ignored, and an invalid
-/// one is first moved aside so the next save does not overwrite it.
-fn load_marked(path: &std::path::Path) -> games::Marked {
+/// The marked apps in `path`. An invalid file is moved aside, so the next save does not overwrite
+/// it. A file that can be neither read nor moved is an error, so a save never replaces what the
+/// runtime could not preserve.
+fn load_marked(path: &std::path::Path) -> std::io::Result<games::Marked> {
     match games::load(path) {
-        Ok(marked) => marked,
-        Err(e) => {
-            if e.kind() == std::io::ErrorKind::InvalidData {
-                match games::set_aside(path) {
-                    Ok(bad) => eprintln!("elastic: {} is not valid ({e}); moved to {}", path.display(), bad.display()),
-                    Err(rename) => eprintln!("elastic: {} is not valid ({e}) and cannot be moved: {rename}", path.display()),
-                }
-            } else {
-                eprintln!("elastic: cannot read {}: {e}", path.display());
-            }
-            games::Marked::new()
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            let bad = games::set_aside(path)?;
+            eprintln!("elastic: {} is not valid ({e}); moved to {}", path.display(), bad.display());
+            Ok(games::Marked::new())
         }
+        result => result,
     }
 }
 
@@ -106,7 +101,8 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         Some(path) => path,
         None => games::default_path()?,
     };
-    let marked = load_marked(&games_file);
+    let marked = load_marked(&games_file)
+        .map_err(|e| format!("cannot use {}: {e}", games_file.display()))?;
     let options = Options {
         config: Config {
             full,

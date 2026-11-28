@@ -3,7 +3,10 @@
 //! It makes no syscalls, starts no threads and reads no clock. The caller passes `now` with every
 //! input and sends [`Input::Tick`] when [`Step::wake_at`] arrives.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use serde::Serialize;
 
@@ -186,31 +189,32 @@ impl Controller {
     pub fn candidates(&self) -> Vec<Candidate> {
         let id = |app: &App| app.bundle_id.clone()?.try_into().ok();
         let running: Vec<BundleId> = self.running.iter().filter_map(id).collect();
-        let mut list: Vec<Candidate> = self
+        let listed = self
             .running
             .iter()
             .filter(|app| !app.is_game)
-            .filter_map(|app| {
-                let bundle_id = id(app)?;
-                Some(Candidate {
-                    marked: self.marked.contains_key(&bundle_id),
-                    bundle_id,
-                    name: app.name.clone(),
-                })
-            })
+            .filter_map(|app| Some((id(app)?, app.name.clone())))
             .chain(
                 self.marked
                     .iter()
                     .filter(|(bundle_id, _)| !running.contains(bundle_id))
-                    .map(|(bundle_id, name)| Candidate {
-                        bundle_id: bundle_id.clone(),
-                        name: name.clone(),
-                        marked: true,
-                    }),
-            )
+                    .map(|(bundle_id, name)| (bundle_id.clone(), name.clone())),
+            );
+        // One row per bundle id, the first name seen, so copies with different names do not
+        // list twice.
+        let mut by_id = BTreeMap::new();
+        for (bundle_id, name) in listed {
+            by_id.entry(bundle_id).or_insert(name);
+        }
+        let mut list: Vec<Candidate> = by_id
+            .into_iter()
+            .map(|(bundle_id, name)| Candidate {
+                marked: self.marked.contains_key(&bundle_id),
+                bundle_id,
+                name,
+            })
             .collect();
         list.sort_by(|a, b| (&a.name, &a.bundle_id).cmp(&(&b.name, &b.bundle_id)));
-        list.dedup_by(|a, b| a.bundle_id == b.bundle_id);
         list
     }
 

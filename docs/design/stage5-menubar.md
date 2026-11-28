@@ -147,5 +147,5 @@ The runtime owns the file and its control thread is the only writer, as the cont
 ```
 
 - **Write.** After each `Input::Treat`, before the state line that shows it, the control thread writes a temp file beside the target, syncs it, and renames it over the target, so a client that sees the mark can restart the runtime and find it. A failed write is reported on stderr and the mark stays in memory. The runtime does not exit over a menu click.
-- **Read.** Once at startup. A missing file is an empty set. A file that is not valid (bad JSON, a bad bundle id) is moved to `games.json.bad`, reported on stderr, and replaced by an empty set, so the next save cannot destroy what the user wrote. Any other read error is reported and ignored.
+- **Read.** Once at startup. A missing file is an empty set. A file that is not valid (bad JSON, a bad bundle id) is moved to `games.json.bad`, reported on stderr, and replaced by an empty set, so the next save cannot destroy what the user wrote. A file the runtime can neither read nor move aside stops startup, so no save replaces what it could not preserve. Two runtimes on different `--socket` paths share the default file and the last save wins, which the socket lock rules out for the default path.
 - **`--game` flags** stay declared games, merged by the watcher as before. They are not in the file and the menu cannot unmark them.
