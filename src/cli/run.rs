@@ -1,10 +1,11 @@
-use std::{error::Error, path::PathBuf, sync::mpsc, time::Duration};
+use std::{error::Error, path::PathBuf, sync::{Arc, mpsc}, time::Duration};
 
 use elastic::{
     elastic::{
         Config,
         runtime::{self, EventLog, Msg, Options},
         script, signal,
+        socket::{self, Publisher, Server},
     },
     launches::{self, GameRules},
     loader::{Budget, Loader, ledger::PAGE_SIZE, policy::Lru, tensor_pages},
@@ -48,6 +49,10 @@ pub struct Args {
     /// Write state, app and hold lines to this file.
     #[arg(long, value_name = "path")]
     events: Option<PathBuf>,
+    /// Serve state to clients on this Unix socket. Default: `elastic-<uid>.sock` in the user's
+    /// Darwin temp dir.
+    #[arg(long, value_name = "path")]
+    socket: Option<PathBuf>,
     /// Take app and pressure changes from this script, not from the system. For tests.
     #[arg(long, hide = true)]
     script: Option<PathBuf>,
@@ -88,6 +93,13 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let stop = signal::terminated()?;
 
     let (tx, inputs) = mpsc::channel();
+    let publisher = Arc::new(Publisher::default());
+    let socket = match args.socket {
+        Some(path) => path,
+        None => socket::default_path()?,
+    };
+    // Dropped when the runtime returns, which unlinks the socket.
+    let _server = Server::start(&socket, &publisher, &tx)?;
     // Kept alive until the runtime returns, so a finished script does not end it.
     let _inputs = tx.clone();
     let _sources = match &args.script {
@@ -109,6 +121,6 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
             Some((watcher, listener))
         }
     };
-    runtime::run(&loader, &options, &inputs, &mut log, stop)?;
+    runtime::run(&loader, &options, &inputs, &mut log, &publisher, stop)?;
     Ok(())
 }

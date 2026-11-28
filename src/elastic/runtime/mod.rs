@@ -1,7 +1,8 @@
 //! The runtime process: one control thread owns the [`Controller`] and is the only caller of
 //! [`Loader::set_budget`], and every input reaches it through one channel.
 //!
-//! The watcher, the pressure listener and the stage 5 socket all send [`Msg`]. A warmer thread
+//! The watcher, the pressure listener and the stage 5 socket all send [`Msg`]. The socket also
+//! reads each state line from a [`Publisher`]. A warmer thread
 //! refills the budget after a grow, and with `hold` a client thread keeps reading the model.
 
 mod events;
@@ -22,7 +23,7 @@ use std::{
 pub use events::{EventLine, EventLog, HoldStats, ResizeRecord, RuntimeState};
 use hold::{HoldCounters, Warmer};
 
-use super::{Config, Controller, Input};
+use super::{Config, Controller, Input, socket::Publisher};
 use crate::{
     launches::AppsChanged,
     loader::{Budget, Loader},
@@ -51,13 +52,14 @@ pub struct Options {
 }
 
 /// Runs until `stop` is set or `inputs` disconnects, stops the hold client and the warmer, then
-/// writes the final state and hold lines.
+/// writes the final state and hold lines. Each state line goes to `log` and to `publisher`.
 /// The loader must already be open with budget `options.config.full`.
 pub fn run(
     loader: &Loader,
     options: &Options,
     inputs: &Receiver<Msg>,
     log: &mut EventLog,
+    publisher: &Publisher,
     stop: &AtomicBool,
 ) -> io::Result<()> {
     let (warmer, counters) = (&Warmer::default(), &HoldCounters::default());
@@ -72,6 +74,7 @@ pub fn run(
             loader,
             options,
             log,
+            publisher,
             warmer,
             counters,
             warm: Some(warm),
@@ -97,6 +100,7 @@ struct Control<'a> {
     loader: &'a Loader,
     options: &'a Options,
     log: &'a mut EventLog,
+    publisher: &'a Publisher,
     warmer: &'a Warmer,
     counters: &'a HoldCounters,
     /// `None` once the warmer is told to stop.
@@ -252,7 +256,10 @@ impl Control<'_> {
         if force || self.state.as_ref().is_none_or(|last| state.differs(last)) {
             self.seq += 1;
             state.seq = self.seq;
-            self.log.write(&EventLine::State(&state))?;
+            // One serialization feeds the events file and every socket client.
+            let text = EventLog::encode(&EventLine::State(&state))?;
+            self.log.write_encoded(&text)?;
+            self.publisher.publish(state.seq, text.into());
             self.state = Some(state);
         }
         Ok(())

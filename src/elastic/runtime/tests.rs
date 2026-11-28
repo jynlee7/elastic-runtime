@@ -98,6 +98,7 @@ fn a_grow_is_published_as_warming_before_the_warmer_starts() {
         loader: &loader,
         options: &options,
         log: &mut log,
+        publisher: &Publisher::default(),
         warmer: &warmer,
         counters: &counters,
         warm: Some(warm),
@@ -143,6 +144,7 @@ fn the_last_lines_are_the_final_state_after_the_warmer_stops_then_the_hold_count
         &options(true),
         &inputs,
         &mut log,
+        &Publisher::default(),
         &AtomicBool::new(false),
     )
     .unwrap();
@@ -218,9 +220,10 @@ fn a_change_that_does_not_resize_is_published_within_100_ms() {
     let mut log = EventLog::create(Some(events.path()), model.path()).unwrap();
     let (tx, inputs) = mpsc::channel();
     let (stop, options) = (AtomicBool::new(false), options(false));
-    let (loader, stop, options) = (&loader, &stop, &options);
+    let publisher = Publisher::default();
+    let (loader, stop, options, publisher) = (&loader, &stop, &options, &publisher);
     thread::scope(|scope| {
-        let runtime = scope.spawn(move || run(loader, options, &inputs, &mut log, stop));
+        let runtime = scope.spawn(move || run(loader, options, &inputs, &mut log, publisher, stop));
         // A failed check must still stop the runtime, or the scope waits on it forever.
         struct Stop<'a>(&'a AtomicBool);
         impl Drop for Stop<'_> {
