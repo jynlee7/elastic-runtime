@@ -20,6 +20,7 @@ fn main() {
     menu.append_items(&[&info, &pause]).unwrap();
     let mut tray = None;
     let mut paused = false;
+    let mut auto_sent = false;
     let auto = std::env::var("AUTOPAUSE").is_ok();
     let start = std::time::Instant::now();
     event_loop.run(move |event, _, flow| {
@@ -30,8 +31,8 @@ fn main() {
         if let Ok(e) = MenuEvent::receiver().try_recv() {
             if e.id == pause.id() { writeln!(writer, "{{\"pause\":{}}}", !paused).unwrap(); }
         }
-        if auto && start.elapsed().as_secs() >= 2 && !paused {
-            writeln!(writer, "{{\"pause\":true}}").unwrap(); paused = true;
+        if auto && !auto_sent && start.elapsed().as_secs() >= 2 {
+            writeln!(writer, "{{\"pause\":true}}").unwrap(); auto_sent = true;
         }
         if let tao::event::Event::UserEvent(s) = event {
             let gib = s["budget"].as_f64().unwrap() / 1073741824.0;
