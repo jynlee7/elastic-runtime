@@ -186,3 +186,70 @@ fn the_events_file_may_not_be_the_model_under_any_name() {
     assert_eq!(fs::read(other.path()).unwrap(), b"");
     let _ = (fs::remove_file(soft), fs::remove_file(hard));
 }
+
+/// Sends `msg` and returns how long a state line matching `want` took to appear after it.
+fn lag_until(
+    tx: &mpsc::Sender<Msg>,
+    events: &std::path::Path,
+    msg: Msg,
+    want: impl Fn(&Value) -> bool,
+) -> Duration {
+    let before = lines(events).len();
+    let start = Instant::now();
+    tx.send(msg).unwrap();
+    loop {
+        let lines = lines(events);
+        if lines[before..]
+            .iter()
+            .any(|l| l["line"] == "state" && want(l))
+        {
+            return start.elapsed();
+        }
+        assert!(start.elapsed() < Duration::from_secs(3), "no matching line");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_change_that_does_not_resize_is_published_within_100_ms() {
+    let model = model();
+    let loader = open(&model, FULL);
+    let events = TempFile::with_bytes(b"").unwrap();
+    let mut log = EventLog::create(Some(events.path()), model.path()).unwrap();
+    let (tx, inputs) = mpsc::channel();
+    let (stop, options) = (AtomicBool::new(false), options(false));
+    let (loader, stop, options) = (&loader, &stop, &options);
+    thread::scope(|scope| {
+        let runtime = scope.spawn(move || run(loader, options, &inputs, &mut log, stop));
+        // Let the startup state and its warm pass settle, so the 1 s refresh is far off.
+        thread::sleep(Duration::from_millis(300));
+        let lags = [
+            lag_until(
+                &tx,
+                events.path(),
+                Msg::Pressure(PressureLevel::Warn),
+                |s| s["pressure"] == "warn",
+            ),
+            lag_until(&tx, events.path(), Msg::Pause(true), |s| {
+                s["paused"] == true
+            }),
+            lag_until(&tx, events.path(), Msg::Pause(false), |s| {
+                s["paused"] == false
+            }),
+        ];
+        stop.store(true, Relaxed);
+        runtime.join().unwrap().unwrap();
+        for lag in lags {
+            assert!(lag <= Duration::from_millis(100), "{lags:?}");
+        }
+        // Samples refresh at least every 300 ms while the warmer runs.
+        let lines = lines(events.path());
+        let states = states(&lines);
+        for pair in states.windows(2) {
+            if pair[0]["warming"] == true {
+                let gap = pair[1]["at"].as_f64().unwrap() - pair[0]["at"].as_f64().unwrap();
+                assert!(gap <= 0.3, "{gap}: {} then {}", pair[0], pair[1]);
+            }
+        }
+    });
+}
