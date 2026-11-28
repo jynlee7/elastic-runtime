@@ -114,14 +114,23 @@ impl EventLog {
         Ok(Self(Some(file)))
     }
 
-    /// One `write` per line, so a reader never sees half of one.
-    pub fn write(&mut self, line: &EventLine) -> io::Result<()> {
-        let Some(file) = &mut self.0 else {
-            return Ok(());
-        };
+    /// The line as JSON followed by a newline.
+    pub fn encode(line: &EventLine) -> io::Result<String> {
         let mut text = serde_json::to_string(line).map_err(io::Error::other)?;
         text.push('\n');
-        file.write_all(text.as_bytes())
+        Ok(text)
+    }
+
+    pub fn write(&mut self, line: &EventLine) -> io::Result<()> {
+        self.write_encoded(&Self::encode(line)?)
+    }
+
+    /// Writes a line from [`Self::encode`] in one `write`, so a reader never sees half of it.
+    pub fn write_encoded(&mut self, text: &str) -> io::Result<()> {
+        match &mut self.0 {
+            Some(file) => file.write_all(text.as_bytes()),
+            None => Ok(()),
+        }
     }
 }
 

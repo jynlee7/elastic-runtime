@@ -5,5 +5,6 @@ mod controller;
 pub mod runtime;
 pub mod script;
 pub mod signal;
+pub mod socket;
 
 pub use controller::{Cause, Config, Controller, Input, Step, Target};

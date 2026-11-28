@@ -105,6 +105,7 @@ fn a_game_shrinks_the_runtime_and_its_quit_grows_it_back() {
     let dir = TempFile::with_bytes(b"").unwrap();
     let script = dir.path().with_extension("script");
     let events = dir.path().with_extension("events");
+    let socket = dir.path().with_extension("sock");
     fs::write(
         &script,
         format!(
@@ -123,6 +124,8 @@ fn a_game_shrinks_the_runtime_and_its_quit_grows_it_back() {
         .arg(&events)
         .arg("--script")
         .arg(&script)
+        .arg("--socket")
+        .arg(&socket)
         .spawn()
         .unwrap();
 

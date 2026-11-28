@@ -8,7 +8,8 @@
 //! ```
 //!
 //! Each step sleeps `wait_ms`, then sends what the watcher or listener would. `at` is the scan
-//! time the watcher would stamp on the event. Scripted apps are games.
+//! time the watcher would stamp on the event. A step without `at` is stamped with the time the
+//! player sends it, so a test can measure the lag from that stamp. Scripted apps are games.
 
 use std::{
     io,
@@ -36,8 +37,8 @@ struct Step {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum What {
-    Launch { launch: String, at: f64 },
-    Quit { quit: String, at: f64 },
+    Launch { launch: String, at: Option<f64> },
+    Quit { quit: String, at: Option<f64> },
     Pressure { pressure: PressureLevel },
 }
 
@@ -60,16 +61,16 @@ pub fn play(path: &Path, tx: Sender<Msg>) -> io::Result<JoinHandle<()>> {
             thread::sleep(Duration::from_millis(step.wait_ms));
             let msg = match step.what {
                 What::Launch { launch, at } => {
-                    let app = app(pid, &launch);
+                    let (at, app) = (stamp(at), app(pid, &launch));
                     running.push(app.clone());
-                    apps(at, AppEvent::Launch { at: time(at), app }, &running)
+                    apps(at, AppEvent::Launch { at, app }, &running)
                 }
                 What::Quit { quit, at } => {
                     let Some(i) = running.iter().position(|app| app.name == quit) else {
                         continue;
                     };
-                    let app = running.remove(i);
-                    apps(at, AppEvent::Quit { at: time(at), app }, &running)
+                    let (at, app) = (stamp(at), running.remove(i));
+                    apps(at, AppEvent::Quit { at, app }, &running)
                 }
                 What::Pressure { pressure } => Msg::Pressure(pressure),
             };
@@ -80,8 +81,11 @@ pub fn play(path: &Path, tx: Sender<Msg>) -> io::Result<JoinHandle<()>> {
     }))
 }
 
-fn time(unix_seconds: f64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs_f64(unix_seconds)
+/// `at` as a time, or the time of this call when the step has none.
+fn stamp(at: Option<f64>) -> SystemTime {
+    at.map_or_else(SystemTime::now, |secs| {
+        UNIX_EPOCH + Duration::from_secs_f64(secs)
+    })
 }
 
 fn app(pid: i32, name: &str) -> App {
@@ -95,9 +99,9 @@ fn app(pid: i32, name: &str) -> App {
     }
 }
 
-fn apps(at: f64, event: AppEvent, running: &[App]) -> Msg {
+fn apps(at: SystemTime, event: AppEvent, running: &[App]) -> Msg {
     Msg::Apps(AppsChanged {
-        at: time(at),
+        at,
         events: vec![event],
         running: running.to_vec(),
     })
