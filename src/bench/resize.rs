@@ -977,6 +977,7 @@ mod tests {
             pressure: PressureLevel::Normal,
             paused: false,
             games: Vec::new(),
+            candidates: Vec::new(),
             last_resize: resize,
             warming,
         };

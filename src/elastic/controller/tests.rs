@@ -318,3 +318,127 @@ fn a_zero_grace_grows_on_the_quit_itself() {
     assert_eq!(step.resize.unwrap().budget, FULL);
     assert_eq!(step.wake_at, None);
 }
+
+fn treat(name: &str, on: bool) -> Input {
+    Input::Treat(Treat {
+        bundle_id: format!("com.example.{name}").try_into().unwrap(),
+        treat: on,
+    })
+}
+
+fn candidate(name: &str, marked: bool) -> Candidate {
+    Candidate {
+        bundle_id: format!("com.example.{name}").try_into().unwrap(),
+        name: name.to_string(),
+        marked,
+    }
+}
+
+#[test]
+fn marking_a_running_non_game_app_shrinks_now_with_its_name_as_the_cause() {
+    let mut s = Script::new();
+    s.step(0, apps(vec![app(1, "Steam", false)]));
+    assert_eq!(s.controller.candidates(), [candidate("Steam", false)]);
+
+    let step = s.step(3, treat("Steam", true));
+    assert_eq!(
+        step.resize,
+        resize(FLOOR, game("Steam"), s.at(3) + DEADLINE)
+    );
+    assert_eq!(s.controller.games()[0].name, "Steam");
+    assert_eq!(s.controller.candidates(), [candidate("Steam", true)]);
+}
+
+#[test]
+fn unmarking_a_running_app_grows_back_after_the_grace() {
+    let mut s = Script::new();
+    s.step(0, apps(vec![app(1, "Steam", false)]));
+    s.step(1, treat("Steam", true));
+
+    let step = s.step(5, treat("Steam", false));
+    assert_eq!(step.resize, None);
+    assert_eq!(step.wake_at, Some(s.at(5) + GRACE));
+    let step = s.step(15, Input::Tick);
+    assert_eq!(
+        step.resize,
+        resize(FULL, quit("Steam"), s.at(15) + DEADLINE)
+    );
+    assert_eq!(s.controller.candidates(), [candidate("Steam", false)]);
+}
+
+#[test]
+fn a_mark_applies_to_an_app_that_launches_later() {
+    let mut s = Script::new();
+    assert_eq!(s.step(0, treat("Steam", true)), Step::default());
+    // Not running, so it stays listed to unmark, under its bundle id.
+    let listed = s.controller.candidates();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].marked);
+    assert_eq!(listed[0].name, "com.example.Steam");
+    let step = s.step(2, apps(vec![app(1, "Steam", false)]));
+    assert_eq!(step.resize.unwrap().cause, game("Steam"));
+}
+
+#[test]
+fn a_restart_keeps_the_marks() {
+    let mut first = Script::new();
+    first.step(0, apps(vec![app(1, "Steam", false)]));
+    first.step(1, treat("Steam", true));
+
+    let mut second = Script::new();
+    second.controller = Controller::with_marked(config(), first.controller.marked().clone());
+    let step = second.step(0, apps(vec![app(1, "Steam", false)]));
+    assert_eq!(step.resize.unwrap().cause, game("Steam"));
+}
+
+#[test]
+fn a_declared_game_is_not_a_candidate_and_unmarking_it_changes_nothing() {
+    let mut s = Script::new();
+    s.step(0, apps(vec![app(1, "Chess", true), app(2, "Notes", false)]));
+    assert_eq!(s.controller.candidates(), [candidate("Notes", false)]);
+    assert_eq!(s.step(1, treat("Chess", false)), Step::default());
+    assert_eq!(s.controller.games()[0].name, "Chess");
+}
+
+#[test]
+fn marking_while_paused_waits_for_resume() {
+    let mut s = Script::new();
+    s.step(0, apps(vec![app(1, "Steam", false)]));
+    s.step(1, Input::Pause(true));
+    assert_eq!(s.step(2, treat("Steam", true)), Step::default());
+    let step = s.step(3, Input::Pause(false));
+    assert_eq!(step.resize.unwrap().cause, Cause::Resumed);
+}
+
+#[test]
+fn candidates_are_sorted_and_list_each_app_once() {
+    let mut s = Script::new();
+    let mut helper = app(3, "Zed", false);
+    helper.bundle_id = Some("com.example.Zed".into());
+    s.step(
+        0,
+        apps(vec![app(1, "Zed", false), app(2, "Atom", false), helper]),
+    );
+    s.step(1, treat("Atom", true));
+    assert_eq!(
+        s.controller.candidates(),
+        [candidate("Atom", true), candidate("Zed", false)]
+    );
+}
+
+#[test]
+fn copies_of_one_bundle_with_different_names_list_once() {
+    let mut s = Script::new();
+    let mut copy = app(2, "Zed Z", false);
+    copy.bundle_id = Some("com.example.Zed".into());
+    let mut between = app(3, "Zed M", false);
+    between.bundle_id = Some("com.example.M".into());
+    s.step(0, apps(vec![app(1, "Zed", false), between, copy]));
+    let ids: Vec<_> = s
+        .controller
+        .candidates()
+        .into_iter()
+        .map(|c| c.bundle_id.to_string())
+        .collect();
+    assert_eq!(ids, ["com.example.Zed", "com.example.M"]);
+}

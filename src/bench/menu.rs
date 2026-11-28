@@ -342,7 +342,10 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
         config.dir.join(format!("{tag}r.sock")),
     );
     let lock = PathBuf::from(format!("{}.lock", socket.display()));
-    let _cleanup = [&events, &trace, &socket, &relayed, &lock].map(|p| Remove(p.clone()));
+    // Nothing marks a game here, so the file stays unwritten. Naming it keeps the run off the
+    // user's own list.
+    let games = config.dir.join(format!("{tag}.games"));
+    let _cleanup = [&events, &trace, &socket, &relayed, &lock, &games].map(|p| Remove(p.clone()));
     let mib = config.size.0 / MIB;
     // Grace 0 makes a quit grow at once, so the quit and its grow are one action.
     let mut runtime = Proc(
@@ -361,6 +364,8 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
             .arg(&events)
             .arg("--socket")
             .arg(&socket)
+            .arg("--games-file")
+            .arg(&games)
             .stdout(Stdio::null())
             .spawn()?,
         libc::SIGTERM,

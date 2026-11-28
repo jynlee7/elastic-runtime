@@ -12,6 +12,7 @@ mod tests;
 
 use std::{
     io,
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::{self, Receiver, RecvTimeoutError},
@@ -23,7 +24,11 @@ use std::{
 pub use events::{EventLine, EventLog, HoldStats, ResizeRecord, RuntimeState};
 use hold::{HoldCounters, Warmer};
 
-use super::{Config, Controller, Input, socket::Publisher};
+use super::{
+    Config, Controller, Input,
+    games::{self, Marked, Treat},
+    socket::Publisher,
+};
 use crate::{
     launches::AppsChanged,
     loader::{Budget, Loader},
@@ -41,6 +46,7 @@ pub enum Msg {
     Apps(AppsChanged),
     Pressure(PressureLevel),
     Pause(bool),
+    Treat(Treat),
 }
 
 pub struct Options {
@@ -49,6 +55,10 @@ pub struct Options {
     pub hold: bool,
     /// Start with the controller paused.
     pub paused: bool,
+    /// Where the apps the user marked as games are kept. `None` keeps them in memory only.
+    pub games_file: Option<PathBuf>,
+    /// The apps marked when the runtime starts, read from `games_file`.
+    pub marked: Marked,
 }
 
 /// Runs until `stop` is set or `inputs` disconnects, stops the hold client and the warmer, then
@@ -78,7 +88,7 @@ pub fn run(
             warmer,
             counters,
             warm: Some(warm),
-            controller: Controller::new(options.config),
+            controller: Controller::with_marked(options.config, options.marked.clone()),
             seq: 0,
             last_resize: None,
             state: None,
@@ -179,13 +189,18 @@ impl Control<'_> {
             }
             Msg::Pressure(level) => Input::Pressure(level),
             Msg::Pause(paused) => Input::Pause(paused),
+            Msg::Treat(treat) => Input::Treat(treat),
         };
         self.step(Instant::now(), input)
     }
 
     /// Steps the controller and applies its resize. Returns when it wants a `Tick`.
     fn step(&mut self, now: Instant, input: Input) -> io::Result<Option<Instant>> {
+        let treat = matches!(input, Input::Treat(_));
         let step = self.controller.step(now, input);
+        if treat {
+            self.save_marked();
+        }
         if let Some(target) = step.resize {
             // Stops a warm pass at its next tensor, so it does not read into the new budget.
             self.warmer.generation.fetch_add(1, Relaxed);
@@ -212,6 +227,18 @@ impl Control<'_> {
             self.write_state(false)?;
         }
         Ok(step.wake_at)
+    }
+
+    /// Writes the marked apps before the state line that shows them, so a client that sees the
+    /// mark can restart the runtime and still find it. A failed write is reported and the mark
+    /// stays in memory.
+    fn save_marked(&self) {
+        let Some(path) = &self.options.games_file else {
+            return;
+        };
+        if let Err(e) = games::save(path, self.controller.marked()) {
+            eprintln!("elastic: cannot save {}: {e}", path.display());
+        }
     }
 
     /// Rebuilds the state and the hold counters, and writes each that changed.
@@ -250,6 +277,7 @@ impl Control<'_> {
                 .iter()
                 .map(|app| app.name.clone())
                 .collect(),
+            candidates: self.controller.candidates(),
             last_resize: self.last_resize.clone(),
             warming: self.warmer.warming(),
         };

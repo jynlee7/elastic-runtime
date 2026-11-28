@@ -45,11 +45,22 @@ public final class RuntimeClient: @unchecked Sendable {
 
     /// Sends `{"pause":paused}`. The next state line carries the answer. Dropped while disconnected.
     public func setPaused(_ paused: Bool) {
+        send(Data("{\"pause\":\(paused)}\n".utf8))
+    }
+
+    /// Sends `{"game":{"bundle_id":…,"treat":…}}`. The next state line carries the answer. Dropped
+    /// while disconnected.
+    public func setGame(bundleId: String, treat: Bool) {
+        let request: [String: Any] = ["game": ["bundle_id": bundleId, "treat": treat] as [String: Any]]
+        guard let json = try? JSONSerialization.data(withJSONObject: request) else { return }
+        send(json + [10])
+    }
+
+    private func send(_ bytes: Data) {
         gate.lock()
         defer { gate.unlock() }
         guard fd >= 0 else { return }
-        let bytes = Array("{\"pause\":\(paused)}\n".utf8)
-        _ = write(fd, bytes, bytes.count)
+        _ = bytes.withUnsafeBytes { write(fd, $0.baseAddress, bytes.count) }
     }
 
     private func run() {

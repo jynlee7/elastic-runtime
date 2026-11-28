@@ -126,6 +126,8 @@ fn a_game_shrinks_the_runtime_and_its_quit_grows_it_back() {
         .arg(&script)
         .arg("--socket")
         .arg(&socket)
+        .arg("--games-file")
+        .arg(dir.path().with_extension("games"))
         .spawn()
         .unwrap();
 

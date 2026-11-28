@@ -5,11 +5,13 @@
 //! {"wait_ms": 300, "launch": "Chess", "at": 1700000000.25}
 //! {"wait_ms": 800, "quit": "Chess", "at": 1700000001.5}
 //! {"wait_ms": 100, "pressure": "critical"}
+//! {"wait_ms": 0, "launch": "Notes", "bundle_id": "com.apple.Notes", "game": false}
 //! ```
 //!
 //! Each step sleeps `wait_ms`, then sends what the watcher or listener would. `at` is the scan
 //! time the watcher would stamp on the event. A step without `at` is stamped with the time the
-//! player sends it, so a test can measure the lag from that stamp. Scripted apps are games.
+//! player sends it, so a test can measure the lag from that stamp. Scripted apps are games unless a launch says `"game": false`. Only a
+//! launch can name a bundle id.
 
 use std::{
     io,
@@ -37,9 +39,19 @@ struct Step {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum What {
-    Launch { launch: String, at: Option<f64> },
-    Quit { quit: String, at: Option<f64> },
-    Pressure { pressure: PressureLevel },
+    Launch {
+        launch: String,
+        at: Option<f64>,
+        bundle_id: Option<String>,
+        game: Option<bool>,
+    },
+    Quit {
+        quit: String,
+        at: Option<f64>,
+    },
+    Pressure {
+        pressure: PressureLevel,
+    },
 }
 
 /// Parses the script, then plays it on a thread that ends with the last step.
@@ -60,8 +72,14 @@ pub fn play(path: &Path, tx: Sender<Msg>) -> io::Result<JoinHandle<()>> {
         for (pid, step) in (1..).zip(steps) {
             thread::sleep(Duration::from_millis(step.wait_ms));
             let msg = match step.what {
-                What::Launch { launch, at } => {
-                    let (at, app) = (stamp(at), app(pid, &launch));
+                What::Launch {
+                    launch,
+                    at,
+                    bundle_id,
+                    game,
+                } => {
+                    let app = app(pid, &launch, bundle_id, game.unwrap_or(true));
+                    let at = stamp(at);
                     running.push(app.clone());
                     apps(at, AppEvent::Launch { at, app }, &running)
                 }
@@ -88,14 +106,14 @@ fn stamp(at: Option<f64>) -> SystemTime {
     })
 }
 
-fn app(pid: i32, name: &str) -> App {
+fn app(pid: i32, name: &str, bundle_id: Option<String>, is_game: bool) -> App {
     App {
         pid,
-        bundle_id: None,
+        bundle_id,
         name: name.to_string(),
         path: PathBuf::from(format!("/Applications/{name}.app")),
         category: None,
-        is_game: true,
+        is_game,
     }
 }
 

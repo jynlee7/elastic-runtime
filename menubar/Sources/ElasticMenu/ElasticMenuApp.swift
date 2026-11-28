@@ -34,6 +34,7 @@ import SwiftUI
     }
 
     func setPaused(_ paused: Bool) { client?.setPaused(paused) }
+    func setGame(_ bundleId: String, _ treat: Bool) { client?.setGame(bundleId: bundleId, treat: treat) }
 }
 
 @main struct ElasticMenu: App {
@@ -47,6 +48,17 @@ import SwiftUI
             if let state = model.state {
                 ForEach(state.rows, id: \.self) { Text($0) }
                 Divider()
+                Menu(RuntimeState.treatTitle) {
+                    if state.candidates.isEmpty {
+                        Text(RuntimeState.noCandidatesTitle)
+                    }
+                    ForEach(state.candidates, id: \.bundleId) { app in
+                        Toggle(
+                            app.name,
+                            isOn: Binding(
+                                get: { app.marked }, set: { model.setGame(app.bundleId, $0) }))
+                    }
+                }
                 Toggle(
                     RuntimeState.pauseTitle,
                     isOn: Binding(get: { state.paused }, set: { model.setPaused($0) }))

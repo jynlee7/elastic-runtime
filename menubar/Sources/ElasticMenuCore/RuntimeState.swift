@@ -13,10 +13,11 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
     public let pressure: Pressure
     public let paused: Bool
     public let games: [String]
+    public let candidates: [Candidate]
     public let lastResize: Resize?
 
     private enum CodingKeys: String, CodingKey {
-        case seq, at, budget, full, floor, footprint, pressure, paused, games
+        case seq, at, budget, full, floor, footprint, pressure, paused, games, candidates
         case lastResize = "last_resize"
     }
 
@@ -31,12 +32,13 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
         pressure = try c.decode(Pressure.self, forKey: .pressure)
         paused = try c.decode(Bool.self, forKey: .paused)
         games = try c.decode([String].self, forKey: .games)
+        candidates = try c.decode([Candidate].self, forKey: .candidates)
         lastResize = try c.decode(Resize?.self, forKey: .lastResize)
     }
 
     public init(
         seq: UInt64, at: Double, budget: UInt64, full: UInt64, floor: UInt64, footprint: UInt64,
-        pressure: Pressure, paused: Bool, games: [String], lastResize: Resize?
+        pressure: Pressure, paused: Bool, games: [String], candidates: [Candidate], lastResize: Resize?
     ) {
         self.seq = seq
         self.at = at
@@ -47,7 +49,27 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
         self.pressure = pressure
         self.paused = paused
         self.games = games
+        self.candidates = candidates
         self.lastResize = lastResize
+    }
+
+    /// An app the user can mark as a game. The runtime lists the running apps that declare no game
+    /// category, and the marked apps that are not running.
+    public struct Candidate: Decodable, Equatable, Sendable {
+        public let bundleId: String
+        public let name: String
+        public let marked: Bool
+
+        public init(bundleId: String, name: String, marked: Bool) {
+            self.bundleId = bundleId
+            self.name = name
+            self.marked = marked
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case bundleId = "bundle_id"
+            case name, marked
+        }
     }
 
     public enum Pressure: String, Decodable, Equatable, Sendable {
@@ -111,6 +133,8 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
 /// The menu's rows for one snapshot, as plain text.
 public extension RuntimeState {
     static let pauseTitle = "Pause resizing (keep full budget)"
+    static let treatTitle = "Treat as game"
+    static let noCandidatesTitle = "No other apps running"
 
     var rows: [String] {
         [
