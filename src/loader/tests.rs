@@ -411,6 +411,37 @@ fn a_hit_reads_back_pages_the_kernel_took_with_pread_without_an_audit() {
 }
 
 #[test]
+fn a_hit_on_a_large_tensor_finds_a_dense_steal_and_reads_every_stolen_page_back() {
+    // The embedding is 512 pages, so its hit samples pages before it probes the whole tensor. The
+    // kernel takes every other page, starting at the second, so the first page stays in RAM: a
+    // sample of 32 misses that steal with probability 2^-32, and a sampler that looks at fewer
+    // pages, or only the first, misses it.
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let id = fx.index.by_name("token_embd.weight").unwrap();
+    drop(loader.get(id).unwrap());
+    let t = fx.index.get(id);
+    let first = t.offset / PAGE_SIZE * PAGE_SIZE;
+    let mut taken = 0;
+    for page in (first + PAGE_SIZE..t.offset + t.len.0).step_by(2 * PAGE_SIZE as usize) {
+        loader
+            .map
+            .invalidate(page as usize..(page + PAGE_SIZE) as usize)
+            .unwrap();
+        taken += PAGE_SIZE;
+    }
+
+    let guard = loader.get(id).unwrap();
+    assert_eq!(&guard[..], fx.expected(id));
+    // The kernel can only take more under pressure, so this holds at any pressure.
+    assert!(
+        loader.reread().0 >= taken,
+        "read back {:?} of {taken} stolen bytes",
+        loader.reread()
+    );
+}
+
+#[test]
 fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
     // The audit found the first MiB of a resident tensor missing. Thread A's get took those pages
     // from the ledger to read them back and has not yet. Were thread B's get of the same tensor

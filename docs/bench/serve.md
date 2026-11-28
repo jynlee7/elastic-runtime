@@ -172,11 +172,36 @@ Each run is 5 passes of 311 gets.
 
 Pass 1 misses all 311 gets in every run. The hit-rate counter therefore reads 0 when nothing is resident, so its 100% on later passes is not a stuck counter.
 
-**The hit probe's cost (#18).** A hit that reads nothing back costs 0.29–0.31 µs per 16 KiB page over 635 gets per run, which is 16–24% more than the 0.25 µs that #18 estimated on synthetic files. A hit on `output.weight` (15,580 pages) takes 3.9–4.4 ms. A whole hit pass over 1217 MiB spends 22–24 ms in `get`, and 54–66 ms hashing the same bytes, so the probe costs about 40% of one in-RAM read of the bytes it guards. These figures are the whole `get`: the probe, one lock, and one ledger lookup. The lock and lookup are constant per call, so the per-page cost is the probe's (inferred; not profiled). This settles the cost #18 asked about on the real file. It does not settle whether to limit the probe, which #18 leaves to a real inference access pattern.
+**The hit probe's cost (#18).** A hit that reads nothing back costs 0.29–0.31 µs per 16 KiB page over 635 gets per run, which is 16–24% more than the 0.25 µs that #18 estimated on synthetic files. A hit on `output.weight` (15,580 pages) takes 3.9–4.4 ms. A whole hit pass over 1217 MiB spends 22–24 ms in `get`, and 54–66 ms hashing the same bytes, so the probe costs about 40% of one in-RAM read of the bytes it guards. These figures are the whole `get`: the probe, one lock, and one ledger lookup. The lock and lookup are constant per call, so the per-page cost is the probe's (inferred; not profiled). This settled the cost #18 asked about on the real file. [The sampled hit probe](#the-sampled-hit-probe-18) below limits it.
 
 **The rewarm's cost.** A steal pass spends 1.49–1.60 s in `get`, against 22–24 ms for a clean hit pass. That is 304 MiB read back in 19,478 single-page `pread`s, about 77 µs per page or 0.2 GiB/s. The fault control spends 1.54–1.55 s in its hashes for the same 19,478 pages faulted from disk, about 79 µs each. The SSD's latency for a lone 16 KiB read sets both. With gaps this scattered, the rewarm is no faster than faulting. What it buys is that the guard is never returned over pages that are out of RAM, so the bytes the client reads never wait on the disk. A steal of long contiguous runs would read back far faster. These steals are the worst case.
 
 **The fault control.** With `--warm fault`, a rewarm reads nothing. The bench's re-read counter stays at 0 and every stolen page faults inside the hash, 19,478 per pass, exactly the pages stolen. That shows the zero major faults and the matching re-read count of the main runs come from the rewarm. No gated criterion targets this path, because the design's gates for this unit do not include major faults, so the control's verdict is this evidence rather than a failed bound.
+
+### The sampled hit probe (#18)
+
+A hit now probes a tensor of more than 128 pages by sampling 32 random pages, one `mincore` each, and probes the whole tensor only if a sample is out of RAM. 142 of the 311 tensors (73,528 of 78,221 pages) take that path; the rest are probed whole as before. The question was whether a hit gets cheaper without giving back the stolen-page fix from #19.
+
+**Verdict: a hit over resident weights is about 7x cheaper, and dense steals are still read back in full.** The probe's cost no longer grows with the tensor. A sparse steal can go unseen, and its pages then fault in, at no measurable cost to the pass.
+
+All runs are on the model clone, `--budget 1536 --pattern hot --passes 5`, with base (`origin/main`, `558ac74`) and the sampled build alternated under `/tmp/elastic-bench.lock`. The machine was loaded: pressure `warn`, 14.7–15.9 GB of swap, a load average of 7–16, and another agent's churn-and-build stress test running.
+
+| measure | base | sampled |
+|---|---|---|
+| clean hit pass (pass 2, nothing read back), `get` time | 28, 62, 196 ms | 4.7, 4.7, 9.3, 14 ms |
+| `output.weight` (15,580 pages), clean hit | 4,950, 8,590, 10,453 µs | 34, 36, 59, 2,121 µs |
+| `--steal-every 4` passes that read back every stolen page | 15 / 15 | 15 / 15 |
+| `--steal-every 16`, stolen / read back / major faults per pass | 76.1 / 76.1 MiB / 0 | 76.1 / 55–68 MiB / 512–1,326 |
+| `--steal-every 16`, `get` + touch per pass | 897–910 ms | 897–924 ms |
+| `--steal-every 64`, `get` + touch per pass | 205–217 ms | 207–602 ms (one outlier, 219 median) |
+
+Runs whose pass 2 lost pages to the kernel are left out of the first two rows: two base runs and one sampled run read back 39–309 MiB there. The 2,121 µs hit read nothing back and is shorter than a full probe of that tensor, so it is most likely a thread preempted at a load average of 14 (a guess). The arithmetic matches the best clean pass: 142 tensors × 32 samples × about 0.8 µs, plus 4,693 pages probed whole at 0.25 µs, is about 5 ms, against 4.7 ms measured. Before, the clean hit pass's `get` time was 18–61% of the hash of the same bytes. Now it is 5–7%. Each sampled hit is bounded by its 32 `mincore` calls.
+
+**Dense steals.** At `--steal-every 4` a quarter of every tensor's pages is gone. That steal goes unseen with probability 0.75^32 = 1e-4 per tensor, and every sampled pass read back all 304.3 MiB with 0 major faults from the steal. The 794–1,028 faults in two sampled passes and 5–5,261 in seven base passes came with extra read-back beyond the 304.3 MiB, which is the kernel stealing more pages during the pass. `docs/bench/serve-hot-sampled.json` holds the median sampled run.
+
+**Sparse steals are the cost.** At one page in 16 or 64, the sample misses some tensors, and their stolen pages fault in when the hash reads them: the unread bytes match the faults page for page (8 MiB unread, 512 faults). The pass takes the same time in both arms, because a scattered page costs the same to fault as to `pread` alone (79 against 77 µs above). Sample positions come from a counter that starts at 0 in each loader, so runs repeat exactly; `serve-hot-sampled-sparse.json` is one.
+
+**Steals by the kernel itself.** Three more runs per arm used `--steal-every 0 --passes 60` while `elastic bench alloc --mib 3072 --hold-ms 1500` looped beside them. That pushed pressure to `warn`, once to `critical`, and swap to 17.6 GB. The kernel took pages in bursts. The sampled build read back 48, 147 and 67 MiB in its three bursts, and base read back 4–958 MiB in six. Both arms also faulted in such passes, sampled 110 MiB and base 257 MiB, because pages stolen while the hash runs fault whatever the probe found. With so few bursts, this does not compare the two arms' read-back ratios. It does show that the sampled probe finds the kernel's steals and reads them back (`serve-hot-sampled-kernel.json`).
 
 ### Results: resizing under two clients (item 4)
 
