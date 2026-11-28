@@ -31,8 +31,10 @@ use crate::{
 
 /// The longest the control thread sleeps, so it sees `stop` promptly.
 const POLL: Duration = Duration::from_millis(50);
-/// How often the control thread refreshes the state and the hold counters.
-const REFRESH: Duration = Duration::from_secs(1);
+/// How often the control thread rebuilds the state, for the fields only sampling sees.
+const REFRESH: Duration = Duration::from_millis(250);
+/// How often it writes the hold counters.
+const HOLD_REFRESH: Duration = Duration::from_secs(1);
 
 pub enum Msg {
     Apps(AppsChanged),
@@ -115,11 +117,12 @@ impl Control<'_> {
             wake = self.step(Instant::now(), Input::Pause(true))?;
         }
         self.refresh()?;
-        let mut refreshed = Instant::now();
+        let (mut refreshed, mut hold_refreshed) = (Instant::now(), Instant::now());
         while !stop.load(Relaxed) {
             let now = Instant::now();
             let until_wake = wake.map_or(POLL, |at: Instant| at.saturating_duration_since(now));
-            match inputs.recv_timeout(until_wake.min(POLL)) {
+            let until_refresh = REFRESH.saturating_sub(refreshed.elapsed());
+            match inputs.recv_timeout(until_wake.min(POLL).min(until_refresh)) {
                 Ok(msg) => wake = self.handle(msg)?,
                 Err(RecvTimeoutError::Timeout) => {
                     if wake.is_some_and(|at| at <= Instant::now()) {
@@ -129,8 +132,12 @@ impl Control<'_> {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             if refreshed.elapsed() >= REFRESH {
-                self.refresh()?;
+                self.write_state(false)?;
                 refreshed = Instant::now();
+            }
+            if hold_refreshed.elapsed() >= HOLD_REFRESH {
+                self.write_hold()?;
+                hold_refreshed = Instant::now();
             }
         }
         Ok(())
@@ -197,6 +204,8 @@ impl Control<'_> {
                 self.request_warm();
             }
             self.refresh()?;
+        } else {
+            self.write_state(false)?;
         }
         Ok(step.wake_at)
     }
@@ -204,6 +213,10 @@ impl Control<'_> {
     /// Rebuilds the state and the hold counters, and writes each that changed.
     fn refresh(&mut self) -> io::Result<()> {
         self.write_state(false)?;
+        self.write_hold()
+    }
+
+    fn write_hold(&mut self) -> io::Result<()> {
         let hold = self.counters.snapshot();
         if self.options.hold && hold != self.hold {
             self.log.write(&EventLine::Hold(hold))?;
