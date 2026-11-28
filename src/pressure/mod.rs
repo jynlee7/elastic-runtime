@@ -7,7 +7,10 @@ mod sys;
 
 use std::{
     io,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -19,16 +22,26 @@ pub struct PressureEvent {
     pub level: PressureLevel,
 }
 
-/// Decodes a `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` data mask. The mask can hold several bits;
-/// the most severe wins.
-fn decode_mask(mask: usize) -> Option<PressureLevel> {
-    [
-        (0x4, PressureLevel::Critical),
-        (0x2, PressureLevel::Warn),
-        (0x1, PressureLevel::Normal),
-    ]
-    .into_iter()
-    .find_map(|(bit, level)| (mask & bit != 0).then_some(level))
+/// `DISPATCH_MEMORYPRESSURE_NORMAL | WARN | CRITICAL`, the bits a dispatch event can carry.
+const PRESSURE_BITS: usize = 0x1 | 0x2 | 0x4;
+
+/// The last level handed to the callback, `None` until the first one.
+///
+/// libdispatch ORs the bits of every kernel note that arrives before the handler runs, so a
+/// Critical then Normal pair arrives as 0x5. The mask only says the level moved; the level
+/// itself is re-read.
+struct Emitted(Option<PressureLevel>);
+
+impl Emitted {
+    /// The event to emit for a dispatch event with `mask`, given the level read after it.
+    fn on_signal(&mut self, mask: usize, current: PressureLevel) -> Option<PressureLevel> {
+        let last = self.0?;
+        if mask & PRESSURE_BITS == 0 || current == last {
+            return None;
+        }
+        self.0 = Some(current);
+        Some(current)
+    }
 }
 
 /// Pressure events, oldest first. Iterating blocks until the next event.
@@ -82,19 +95,33 @@ pub fn subscribe() -> io::Result<Subscription> {
 
 /// [`subscribe`] with a callback. `f` gets the current level on the calling thread before this
 /// returns, then each transition on a dispatch queue.
-pub fn subscribe_with(mut f: impl FnMut(PressureEvent) + Send + 'static) -> io::Result<Listener> {
-    f(PressureEvent {
-        at: SystemTime::now(),
-        level: SystemMemory::read()?.pressure,
-    });
+pub fn subscribe_with(f: impl FnMut(PressureEvent) + Send + 'static) -> io::Result<Listener> {
+    let state = Arc::new(Mutex::new((f, Emitted(None))));
+    // Held until the first event is out, so a transition cannot be emitted ahead of it.
+    let mut first = state.lock().unwrap();
+    let shared = Arc::clone(&state);
+    // Live before the first read, so a transition right after that read is still delivered.
     let source = sys::Source::new(move |mask| {
-        if let Some(level) = decode_mask(mask) {
+        let Ok(mut state) = shared.lock() else { return };
+        let (f, emitted) = &mut *state;
+        let Ok(memory) = SystemMemory::read() else {
+            return;
+        };
+        if let Some(level) = emitted.on_signal(mask, memory.pressure) {
             f(PressureEvent {
                 at: SystemTime::now(),
                 level,
             });
         }
     })?;
+    let level = SystemMemory::read()?.pressure;
+    let (f, emitted) = &mut *first;
+    f(PressureEvent {
+        at: SystemTime::now(),
+        level,
+    });
+    emitted.0 = Some(level);
+    drop(first);
     Ok(Listener { _source: source })
 }
 
@@ -103,22 +130,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mask_decodes_each_level() {
-        assert_eq!(decode_mask(0x1), Some(PressureLevel::Normal));
-        assert_eq!(decode_mask(0x2), Some(PressureLevel::Warn));
-        assert_eq!(decode_mask(0x4), Some(PressureLevel::Critical));
+    fn coalesced_mask_reports_the_level_read_after_it() {
+        // Critical then Normal, ORed into one event, while the system is back at Normal.
+        let mut emitted = Emitted(Some(PressureLevel::Warn));
+        assert_eq!(
+            emitted.on_signal(0x5, PressureLevel::Normal),
+            Some(PressureLevel::Normal)
+        );
     }
 
     #[test]
-    fn mask_with_several_bits_takes_the_most_severe() {
-        assert_eq!(decode_mask(0x3), Some(PressureLevel::Warn));
-        assert_eq!(decode_mask(0x7), Some(PressureLevel::Critical));
+    fn an_event_with_no_level_change_emits_nothing() {
+        let mut emitted = Emitted(Some(PressureLevel::Normal));
+        assert_eq!(emitted.on_signal(0x5, PressureLevel::Normal), None);
+        assert_eq!(
+            emitted.on_signal(0x2, PressureLevel::Warn),
+            Some(PressureLevel::Warn)
+        );
+        assert_eq!(emitted.on_signal(0x2, PressureLevel::Warn), None);
     }
 
     #[test]
-    fn empty_or_unknown_mask_decodes_to_nothing() {
-        assert_eq!(decode_mask(0), None);
-        assert_eq!(decode_mask(0x8), None);
+    fn nothing_is_emitted_before_the_first_level_or_without_pressure_bits() {
+        assert_eq!(Emitted(None).on_signal(0x4, PressureLevel::Critical), None);
+        let mut emitted = Emitted(Some(PressureLevel::Normal));
+        assert_eq!(emitted.on_signal(0, PressureLevel::Warn), None);
+        assert_eq!(emitted.on_signal(0x8, PressureLevel::Warn), None);
     }
 
     #[test]
