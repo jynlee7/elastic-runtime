@@ -11,10 +11,14 @@
 //! path must find and read back stolen pages however quiet the machine is.
 //!
 //! [`run_resize`] runs two clients while a third thread moves the budget between `budget` and
-//! `floor` every `every`. After each `set_budget` returns, it reads `mincore` once while the
-//! clients run, then takes a gate that waits for both clients to drop their guards and reads it
-//! again. Only that quiescent reading is held to the budget: a concurrent whole-file scan counts
-//! pages both before they are evicted and after others arrive.
+//! `floor` every `every`. After each `set_budget` returns, it reads `mincore` three ways: once
+//! while the clients run, once with the clients suspended wherever they were ([`freeze`]), and
+//! once through a gate that waits for both clients to drop their guards. The concurrent reading
+//! is reported, not judged: a whole-file scan with clients running counts pages both before they
+//! are evicted and after others arrive. The frozen reading is held to the budget at an arbitrary
+//! point of a `get`, and the quiescent one between `get`s. The first two alternate in order from
+//! one shrink to the next. During each shrink, a fourth thread also freezes the clients and the
+//! resizer at a random point while `set_budget` runs.
 
 use std::{
     fs::File,
@@ -22,7 +26,8 @@ use std::{
     path::PathBuf,
     sync::{
         Mutex, PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -30,7 +35,8 @@ use std::{
 
 use serde::Serialize;
 
-use super::{Evict, RESIDENT_SLACK, Warm, hash, load_err, mib, reference};
+use super::freeze::{Frozen, freeze, this_thread};
+use super::{Evict, Order, RESIDENT_SLACK, Warm, hash, load_err, mib, reference};
 use crate::bench::release::{Stat, nanos};
 use crate::bench::sys::Faults;
 use crate::gguf::{TensorId, TensorInfo};
@@ -48,6 +54,30 @@ use crate::stats::{Bytes, PressureLevel, SystemMemory};
 pub const MIN_HIT_RATE: f64 = 0.99;
 /// Clients in a resize run.
 pub const CLIENTS: usize = 2;
+/// The in-flight sampler freezes at a uniform random point within the previous shrink's duration
+/// after a shrink starts, and within this long for the first. A shrink to the floor of the real
+/// model takes a median 40 ms.
+const FIRST_IN_FLIGHT_WINDOW: Duration = Duration::from_millis(40);
+
+/// A xorshift generator for the sampler's delays. The delays need no quality beyond spreading
+/// over the window, and a seed from the clock keeps runs from repeating one schedule.
+struct XorShift(u64);
+
+impl XorShift {
+    fn seeded() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64);
+        Self(nanos | 1)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n.max(1)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -55,6 +85,7 @@ pub struct Config {
     pub budget: Bytes,
     pub evict: Evict,
     pub warm: Warm,
+    pub order: Order,
 }
 
 /// The indices into `tensors` (in file order) that fit `budget`, first-fit.
@@ -136,6 +167,10 @@ fn open(config: &Config, budget: Bytes) -> io::Result<Loader> {
             Warm::Pread => loader::Warm::Pread,
             Warm::Fault => loader::Warm::Fault,
         },
+        order: match config.order {
+            Order::EvictFirst => loader::Order::EvictFirst,
+            Order::ReadFirst => loader::Order::ReadFirst,
+        },
     };
     Loader::open_with(&config.model, Budget(budget), Box::new(Lru::new()), paths).map_err(load_err)
 }
@@ -169,6 +204,12 @@ pub enum Check {
     HitRate,
     /// The largest quiescent `mincore` minus `budget + still_pinned + 2 MiB`.
     Resident,
+    /// The largest frozen `mincore` after `set_budget` returned, minus the same bound.
+    Frozen,
+    /// The largest frozen `mincore` while a shrink ran, minus [`Step::in_flight_bound`].
+    InFlight,
+    /// Frozen scans that landed while a shrink ran. None means the in-flight bound went untested.
+    InFlightSamples,
 }
 
 impl Check {
@@ -180,6 +221,11 @@ impl Check {
             Self::Reads => "successful client gets",
             Self::HitRate => "hit rate after the cold pass",
             Self::Resident => "quiescent mincore over budget + still_pinned + 2 MiB, max MiB",
+            Self::Frozen => "frozen mincore over budget + still_pinned + 2 MiB, max MiB",
+            Self::InFlight => {
+                "frozen mincore during a shrink over charged + pending before it + 2 MiB, max MiB"
+            }
+            Self::InFlightSamples => "frozen scans during a shrink",
         }
     }
 }
@@ -211,20 +257,19 @@ fn at_least(check: Check, value: f64, limit: f64) -> Criterion {
 }
 
 /// Whether the run showed what its mode exists to show. The loader as built must pass every
-/// criterion. The `MADV_DONTNEED` control must fail the `mincore` bound, or the bound proves
-/// nothing. The fault-warm control has no gated bound: its evidence is the major faults it reports.
-pub fn holds(evict: Evict, warm: Warm, criteria: &[Criterion]) -> bool {
+/// criterion. The `MADV_DONTNEED` control must fail the quiescent `mincore` bound, and the
+/// read-first control the frozen one, or that bound proves nothing. The fault-warm control has no
+/// gated bound: its evidence is the major faults it reports.
+pub fn holds(evict: Evict, warm: Warm, order: Order, criteria: &[Criterion]) -> bool {
     let ran = criteria
         .iter()
         .filter(|c| matches!(c.check, Check::Resizes | Check::Reads))
         .all(|c| c.pass);
-    match (evict, warm) {
-        (Evict::Dontneed, _) => {
-            ran && criteria
-                .iter()
-                .any(|c| c.check == Check::Resident && !c.pass)
-        }
-        (_, Warm::Fault) => ran,
+    let fails = |check| criteria.iter().any(|c| c.check == check && !c.pass);
+    match (evict, warm, order) {
+        (Evict::Dontneed, _, _) => ran && fails(Check::Resident),
+        (_, _, Order::ReadFirst) => ran && fails(Check::Frozen),
+        (_, Warm::Fault, _) => ran,
         _ => criteria.iter().all(|c| c.pass),
     }
 }
@@ -478,7 +523,7 @@ pub fn run_hot(
         steal_every,
         passes: out,
         probe,
-        holds: holds(config.evict, config.warm, &criteria),
+        holds: holds(config.evict, config.warm, config.order, &criteria),
         criteria,
     })
 }
@@ -501,8 +546,18 @@ pub struct Step {
     pub met_deadline: bool,
     pub charged_after: Bytes,
     pub still_pinned: Bytes,
-    /// `mincore` right after `set_budget` returned, with the clients running.
+    /// `mincore` after `set_budget` returned, with the clients running.
     pub concurrent: Bytes,
+    /// `mincore` after `set_budget` returned, with the clients suspended.
+    pub frozen: Frozen,
+    /// Whether the frozen scan ran before the concurrent one. The order alternates by shrink.
+    pub frozen_first: bool,
+    /// A frozen scan of the clients and the resizer while this shrink's `set_budget` ran, if the
+    /// sampler's random delay fell inside the call.
+    pub in_flight: Option<Frozen>,
+    /// What [`Step::in_flight`] is held to: the bytes charged when the shrink began, the bytes
+    /// other threads were still invalidating then, and 2 MiB.
+    pub in_flight_bound: Bytes,
     /// How long the gate waited for both clients to drop their guards.
     pub gate_wait_ms: f64,
     /// Read with both clients stopped between gets.
@@ -514,9 +569,30 @@ pub struct Step {
 }
 
 impl Step {
-    /// How far the quiescent `mincore` read over `budget + still_pinned + 2 MiB`.
+    /// `budget + still_pinned + 2 MiB`, the bound after `set_budget` returns.
+    pub fn bound(&self) -> Bytes {
+        Bytes(self.to.0 + self.still_pinned.0 + RESIDENT_SLACK.0)
+    }
+
+    /// How far the quiescent `mincore` read over [`Step::bound`].
     pub fn excess(&self) -> i64 {
-        self.quiescent.0 as i64 - (self.to.0 + self.still_pinned.0 + RESIDENT_SLACK.0) as i64
+        self.quiescent.0 as i64 - self.bound().0 as i64
+    }
+
+    /// How far the frozen `mincore` read over [`Step::bound`].
+    pub fn frozen_excess(&self) -> i64 {
+        self.frozen.resident.0 as i64 - self.bound().0 as i64
+    }
+
+    /// How far the concurrent `mincore` read over [`Step::bound`]. Reported, not judged.
+    pub fn concurrent_excess(&self) -> i64 {
+        self.concurrent.0 as i64 - self.bound().0 as i64
+    }
+
+    /// How far the in-flight frozen `mincore` read over [`Step::in_flight_bound`].
+    pub fn in_flight_excess(&self) -> Option<i64> {
+        self.in_flight
+            .map(|f| f.resident.0 as i64 - self.in_flight_bound.0 as i64)
     }
 }
 
@@ -537,6 +613,7 @@ pub struct ResizeReport {
     pub cycle: Cycle,
     pub evict: Evict,
     pub warm: Warm,
+    pub order: Order,
     pub clients: Vec<Client>,
     pub hits: u64,
     pub misses: u64,
@@ -554,7 +631,12 @@ fn client(
     full: Bytes,
     gate: &RwLock<()>,
     stop: &AtomicBool,
+    ports: &Mutex<Vec<libc::mach_port_t>>,
 ) -> Client {
+    ports
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(this_thread());
     let mut c = Client::default();
     while !stop.load(Ordering::Relaxed) {
         for i in hot_set(&model.tensors, loader.usage().budget) {
@@ -602,15 +684,53 @@ pub fn run_resize(
     let gate = RwLock::new(());
     let stop = AtomicBool::new(false);
     let steps = Mutex::new(Vec::new());
+    let ports = Mutex::new(Vec::new());
+    // The step whose `set_budget` is running, or 0. Read by the sampler with the resizer
+    // suspended, so it is exact.
+    let in_flight = AtomicU32::new(0);
+    // Held by whichever thread is freezing, so the sampler never suspends the resizer mid-freeze.
+    let freezing = Mutex::new(());
     let (mut hits, mut misses) = (0u64, 0u64);
 
     let clients = thread::scope(|s| -> io::Result<Vec<Client>> {
         let clients: Vec<_> = (0..CLIENTS)
-            .map(|_| s.spawn(|| client(&loader, &model, config.budget, &gate, &stop)))
+            .map(|_| s.spawn(|| client(&loader, &model, config.budget, &gate, &stop, &ports)))
             .collect();
+        while ports.lock().unwrap_or_else(PoisonError::into_inner).len() < CLIENTS {
+            thread::yield_now();
+        }
+        let clients_ports: Vec<libc::mach_port_t> =
+            ports.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let mut all_ports = clients_ports.clone();
+        all_ports.push(this_thread());
+
+        let (ask, asked) = mpsc::channel::<(u32, Instant)>();
+        let (answer, answered) = mpsc::channel::<io::Result<Option<Frozen>>>();
+        let (loader, in_flight, freezing) = (&loader, &in_flight, &freezing);
+        s.spawn(move || {
+            let mut flags = loader.scan_buffer();
+            for (k, at) in asked {
+                if let Some(wait) = at.checked_duration_since(Instant::now()) {
+                    thread::sleep(wait);
+                }
+                let _held = freezing.lock().unwrap_or_else(PoisonError::into_inner);
+                let sample = freeze(loader, &all_ports, &mut flags, || {
+                    in_flight.load(Ordering::SeqCst) == k
+                })
+                .map(|(frozen, during)| during.then_some(frozen));
+                if answer.send(sample).is_err() {
+                    return;
+                }
+            }
+        });
+
         let mut resizer = || -> io::Result<()> {
+            let mut flags = loader.scan_buffer();
+            let mut rng = XorShift::seeded();
             let start = Instant::now();
             let mut k = 1u32;
+            let mut from = config.budget;
+            let mut window = FIRST_IN_FLIGHT_WINDOW;
             while start.elapsed() + cycle.every <= cycle.length {
                 let due = start + cycle.every * k;
                 if let Some(wait) = due.checked_duration_since(Instant::now()) {
@@ -621,11 +741,40 @@ pub fn run_resize(
                 } else {
                     config.budget
                 };
+                let shrink = to.0 < from.0;
                 let at_ms = start.elapsed().as_secs_f64() * 1e3;
+                in_flight.store(k, Ordering::SeqCst);
+                if shrink {
+                    let delay = Duration::from_micros(rng.below(window.as_micros() as u64));
+                    // The sampler only fails to receive if it has exited, and then `recv` below fails.
+                    let _ = ask.send((k, Instant::now() + delay));
+                }
                 let r = loader
                     .set_budget(Budget(to), Instant::now() + cycle.every)
                     .map_err(load_err)?;
-                let concurrent = loader.resident_bytes()?;
+                in_flight.store(0, Ordering::SeqCst);
+                if shrink {
+                    window = r.took;
+                }
+                let frozen_first = (k / 2).is_multiple_of(2);
+                let mut concurrent = Bytes(0);
+                if !frozen_first {
+                    concurrent = loader.resident_bytes()?;
+                }
+                let frozen = {
+                    let _held = freezing.lock().unwrap_or_else(PoisonError::into_inner);
+                    freeze(loader, &clients_ports, &mut flags, || ())?.0
+                };
+                if frozen_first {
+                    concurrent = loader.resident_bytes()?;
+                }
+                let in_flight_sample = if shrink {
+                    answered
+                        .recv()
+                        .map_err(|_| io::Error::other("the in-flight sampler exited"))??
+                } else {
+                    None
+                };
                 let waiting = Instant::now();
                 let (gate_wait_ms, usage, quiescent) = {
                     let _closed = gate.write().unwrap_or_else(PoisonError::into_inner);
@@ -641,6 +790,12 @@ pub fn run_resize(
                     charged_after: r.charged_after,
                     still_pinned: r.still_pinned,
                     concurrent,
+                    frozen,
+                    frozen_first,
+                    in_flight: in_flight_sample,
+                    in_flight_bound: Bytes(
+                        r.charged_before.0 + r.pending_before.0 + RESIDENT_SLACK.0,
+                    ),
                     gate_wait_ms,
                     quiescent,
                     quiescent_charged: Bytes(usage.charged),
@@ -653,14 +808,16 @@ pub fn run_resize(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(step);
-                let (h, m) = drain_hits_and_misses(&loader);
+                let (h, m) = drain_hits_and_misses(loader);
                 hits += h;
                 misses += m;
+                from = to;
                 k += 1;
             }
             Ok(())
         };
         let resized = resizer();
+        drop(ask);
         stop.store(true, Ordering::Relaxed);
         let clients = clients
             .into_iter()
@@ -676,7 +833,10 @@ pub fn run_resize(
     for c in &clients {
         errors.add(&c.errors);
     }
-    let excess = steps.iter().map(Step::excess).max().unwrap_or_default();
+    let max_mib = |excess: &mut dyn Iterator<Item = i64>| {
+        excess.max().unwrap_or_default() as f64 / (1 << 20) as f64
+    };
+    let in_flight: Vec<i64> = steps.iter().filter_map(Step::in_flight_excess).collect();
     let criteria = vec![
         at_least(Check::Resizes, steps.len() as f64, 1.0),
         at_least(
@@ -690,7 +850,22 @@ pub fn run_resize(
             0.0,
         ),
         at_most(Check::Errors, errors.unexplained() as f64, 0.0),
-        at_most(Check::Resident, excess as f64 / (1 << 20) as f64, 0.0),
+        at_most(
+            Check::Resident,
+            max_mib(&mut steps.iter().map(Step::excess)),
+            0.0,
+        ),
+        at_most(
+            Check::Frozen,
+            max_mib(&mut steps.iter().map(Step::frozen_excess)),
+            0.0,
+        ),
+        at_most(
+            Check::InFlight,
+            max_mib(&mut in_flight.iter().copied()),
+            0.0,
+        ),
+        at_least(Check::InFlightSamples, in_flight.len() as f64, 1.0),
     ];
     Ok(ResizeReport {
         model: config.model.clone(),
@@ -700,6 +875,7 @@ pub fn run_resize(
         cycle,
         evict: config.evict,
         warm: config.warm,
+        order: config.order,
         clients,
         hits,
         misses,
@@ -707,7 +883,7 @@ pub fn run_resize(
         steps,
         before,
         after: SystemMemory::read()?,
-        holds: holds(config.evict, config.warm, &criteria),
+        holds: holds(config.evict, config.warm, config.order, &criteria),
         criteria,
     })
 }
@@ -726,8 +902,9 @@ fn criteria_table(criteria: &[Criterion]) -> String {
     out
 }
 
-fn verdict(evict: Evict, warm: Warm, holds: bool) -> &'static str {
-    match ((evict, warm) == (Evict::Invalidate, Warm::Pread), holds) {
+fn verdict(evict: Evict, warm: Warm, order: Order, holds: bool) -> &'static str {
+    let design = (evict, warm, order) == (Evict::Invalidate, Warm::Pread, Order::EvictFirst);
+    match (design, holds) {
         (true, true) => "PASS: every criterion holds.",
         (true, false) => "FAIL: a criterion does not hold.",
         (false, true) => "Control holds: see the criteria and the reported numbers.",
@@ -786,7 +963,10 @@ impl HotReport {
                 ),
             );
         }
-        out += &format!("\n{}\n", verdict(self.evict, self.warm, self.holds));
+        out += &format!(
+            "\n{}\n",
+            verdict(self.evict, self.warm, Order::EvictFirst, self.holds)
+        );
         out
     }
 }
@@ -794,7 +974,7 @@ impl HotReport {
 impl ResizeReport {
     pub fn to_markdown(&self) -> String {
         let mut out = format!(
-            "{} clients over {:.0} MiB, budget {:.0} ↔ {:.0} MiB every {} ms for {} s, evict {:?}, warm {:?}.\n\n",
+            "{} clients over {:.0} MiB, budget {:.0} ↔ {:.0} MiB every {} ms for {} s, evict {:?}, warm {:?}, order {:?}.\n\n",
             self.clients.len(),
             mib(self.file),
             mib(self.budget),
@@ -803,6 +983,7 @@ impl ResizeReport {
             self.cycle.length.as_secs(),
             self.evict,
             self.warm,
+            self.order,
         );
         out += &criteria_table(&self.criteria);
         out += "\n| client | passes | gets | mismatches | Pinned | TooLarge (after a shrink) | other errors |\n|---|---|---|---|---|---|---|\n";
@@ -841,6 +1022,58 @@ impl ResizeReport {
                 stat(&|s| mib(s.quiescent_charged), to),
             );
         }
+        out += "\nShrinks over `budget + still_pinned + 2 MiB` (or, in flight, `charged_before + pending_before + 2 MiB`), by reading:\n\n| reading | over | of | max excess MiB |\n|---|---|---|---|\n";
+        let shrinks: Vec<&Step> = self
+            .steps
+            .iter()
+            .filter(|s| s.to == self.cycle.floor)
+            .collect();
+        let over = |name: &str, excess: Vec<i64>| {
+            format!(
+                "| {name} | {} | {} | {:.1} |\n",
+                excess.iter().filter(|&&e| e > 0).count(),
+                excess.len(),
+                excess.iter().copied().max().unwrap_or_default() as f64 / (1 << 20) as f64
+            )
+        };
+        let by = |f: fn(&Step) -> i64, first: Option<bool>| {
+            shrinks
+                .iter()
+                .filter(|s| first.is_none_or(|w| s.frozen_first == w))
+                .map(|s| f(s))
+                .collect::<Vec<_>>()
+        };
+        out += &over(
+            "concurrent, scanned first",
+            by(Step::concurrent_excess, Some(false)),
+        );
+        out += &over(
+            "concurrent, scanned after the freeze",
+            by(Step::concurrent_excess, Some(true)),
+        );
+        out += &over("frozen, after return", by(Step::frozen_excess, None));
+        out += &over(
+            "frozen, in flight",
+            shrinks
+                .iter()
+                .filter_map(|s| s.in_flight_excess())
+                .collect(),
+        );
+        out += &over("quiescent", by(Step::excess, None));
+        let held = Stat::of(self.steps.iter().map(|s| s.frozen.held_ms));
+        out += &format!(
+            "\nA freeze held the clients {} ms; {} of {} freezes needed more than one pair of scans.\n",
+            held.map_or_else(
+                || "–".to_owned(),
+                |s| format!("{:.1} ({:.1}–{:.1})", s.median, s.min, s.max)
+            ),
+            self.steps
+                .iter()
+                .flat_map(|s| std::iter::once(s.frozen).chain(s.in_flight))
+                .filter(|f| f.scans > 2)
+                .count(),
+            self.steps.len() + self.steps.iter().filter(|s| s.in_flight.is_some()).count(),
+        );
         let swap = Stat::of(self.steps.iter().map(|s| mib(s.swap_used)));
         let level = |l| self.steps.iter().filter(|s| s.pressure == l).count();
         out += &format!(
@@ -854,7 +1087,7 @@ impl ResizeReport {
             self.before.swap.used.0 >> 20,
             self.after.swap.used.0 >> 20,
             swap.map_or_else(|| "–".to_owned(), |s| format!("{:.0}–{:.0}", s.min, s.max)),
-            verdict(self.evict, self.warm, self.holds),
+            verdict(self.evict, self.warm, self.order, self.holds),
         );
         out
     }

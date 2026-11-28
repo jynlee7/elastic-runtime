@@ -149,7 +149,7 @@ A `get` that hits does not check whether the kernel took the tensor's pages. Sec
 
 Unit 3 of the [stage 3 design](../design/stage3-elastic.md) checks #21 items 3 and 4 on this file with `--pattern hot`, and measures the hit probe's cost from #18.
 
-**Verdict: item 3 is met. Item 4 is met under a changed error gate, and fails the design's gate as written.** The hot runs passed every criterion in 3 of 3 runs. They read back every stolen page with 0 major faults, and every hit pass hit on all 311 gets. The resize runs kept every byte right, and their quiescent `mincore` stayed within its bound in 6 of 6 runs, which the `MADV_DONTNEED` control breaks by 890 MiB. Under the design's gate, "no errors other than `Pinned`", all three of the first resize runs failed, with 12–32 `TooLarge` errors each. Every one was refused at the 128 MiB floor, because a shrink landed between a client's budget check and its `get` of a 167 or 243 MiB tensor. The loader answered correctly, and no client can close that window. A separate commit therefore also allows `TooLarge` refused at a budget below the full one, [as described below](#the-error-gate-changed), and three new resize runs pass under it.
+**Verdict: item 3 is met. Item 4 is met under a changed error gate, and fails the design's gate as written.** The hot runs passed every criterion in 3 of 3 runs. They read back every stolen page with 0 major faults, and every hit pass hit on all 311 gets. The resize runs kept every byte right, and their quiescent `mincore` stayed within its bound in 6 of 6 runs, which the `MADV_DONTNEED` control breaks by 890 MiB. Under the design's gate, "no errors other than `Pinned`", all three of the first resize runs failed, with 12–32 `TooLarge` errors each. Every one was refused at the 128 MiB floor, because a shrink landed between a client's budget check and its `get` of a 167 or 243 MiB tensor. The loader answered correctly, and no client can close that window. A separate commit therefore also allows `TooLarge` refused at a budget below the full one, [as described below](#the-error-gate-changed), and three new resize runs pass under it. A later scan with the clients suspended shows that the budget also holds in the middle of a `get`, in 266 of 266 shrinks ([the transient bound](#results-a-frozen-scan-the-transient-bound)).
 
 ### What a hot client does
 
@@ -157,7 +157,7 @@ Each client loops over a hot set. The hot set holds the tensors, in file order, 
 
 **Item 3, `run_hot`.** One client, a 1536 MiB budget over the 1223 MiB file, so all 311 tensors are hot. Pass 1 is cold. Pass 2 hits with nothing stolen, which times the hit probe. Before passes 3 to 5, the bench invalidates one page in every 4 of the tensors' pages through its own mapping, 19,478 pages or 304 MiB, and checks with `mincore` that they left RAM. The loader's probe must find them and read them back. The machine's own pressure would steal too few pages, and too irregularly, to test this.
 
-**Item 4, `run_resize`.** Two clients, while a third thread calls `set_budget` alternately with 128 and 1024 MiB every 200 ms for 60 s, with the period as its deadline. After each call returns, the thread reads whole-file `mincore` once while the clients run. It then takes a write gate, which waits until both clients have dropped their guards, and reads `mincore`, `charged`, and `pinned` again. The bound applies only to that quiescent reading. The loader counts the bytes it reads back for stolen pages (`Loader::reread`), which the bench and stage 3's hold client both report.
+**Item 4, `run_resize`.** Two clients, while a third thread calls `set_budget` alternately with 128 and 1024 MiB every 200 ms for 60 s, with the period as its deadline. After each call returns, the thread reads whole-file `mincore` once while the clients run. It then takes a write gate, which waits until both clients have dropped their guards, and reads `mincore`, `charged`, and `pinned` again. The bound applies only to that quiescent reading. The loader counts the bytes it reads back for stolen pages (`Loader::reread`), which the bench and stage 3's hold client both report. A frozen reading, taken with the clients suspended, was added later and is held to the bound too ([method](#results-a-frozen-scan-the-transient-bound)).
 
 ### Results: hot pattern (item 3)
 
@@ -193,9 +193,48 @@ Medians, with ranges in parentheses. There were 0 other errors in every run. The
 
 **The memory bound holds at every quiescent point.** After each shrink, with both clients between `get`s, `mincore` read at most 127.9 MiB, and `charged` matched it exactly in every step. `still_pinned` reached 115–118 MiB when a client held `output.weight` or `token_embd.weight` through a shrink. The guard's drop then evicted it before the gate opened. Under `DONTNEED`, `charged` fell to the floor just the same but `mincore` stayed at 1019.6 MiB, because `DONTNEED` leaves clean file pages in RAM. The bound therefore detects a loader that uncharges without evicting.
 
-**Whether the budget holds transiently is not shown either way.** The reading taken right after `set_budget` returns, with both clients running, exceeded `128 + still_pinned + 2 MiB` in 11–17 of 43–52 shrinks per run, by at most 19.1–24.3 MiB. A whole-file `mincore` takes about 40 ms, and in that time the clients evict and warm tensors of up to 9.8 MiB each. The scan can count a page before its eviction and another page after its warm. The excess is about the bytes two clients can warm in 40 ms, so it is consistent with that double count (inferred). The loader's own argument for the transient bound is in `src/loader/mod.rs`: no admission charges new pages while an invalidation is in flight. Telling these two apart needs a scan that is atomic with respect to the clients, which `mincore` over 1.2 GiB is not.
+**The concurrent reading's excess is a double count, not an overshoot.** The reading taken right after `set_budget` returns, with both clients running, exceeded `128 + still_pinned + 2 MiB` in 11–17 of 43–52 shrinks per run, by at most 19.1–24.3 MiB. A whole-file `mincore` takes about 40 ms, and in that time the clients evict and warm tensors of up to 9.8 MiB each, so the scan can count a victim's pages before they leave and the new tensor's after they arrive. A scan that no client can change while it runs [settles this](#results-a-frozen-scan-the-transient-bound): at the same points, with the clients suspended, `mincore` never exceeded the bound in 266 shrinks.
 
 **Why `TooLarge` happens, and why it is not a loader bug.** A client takes its hot set at 1024 MiB, which holds `output.weight` (243 MiB) and `token_embd.weight` (167 MiB). Before each `get` it skips any tensor larger than the current budget, but `set_budget` can land between that check and the admission. The loader then refuses with `TooLarge` and changes nothing, as its contract says. Each error records the budget it was refused at, and all 71 in the main runs were refused at 128 MiB. No client-side check can close the window, because the budget can change after any check. Stage 3's hold client in `elastic run` takes its tensors the same way, so the end-to-end gate in section 4, which counts every error but `Pinned`, will see the same race whenever a shrink lands during a pass.
+
+### Results: a frozen scan (the transient bound)
+
+**Verdict: the budget holds transiently. No overshoot was found, so no issue is filed.** In 5 of 5 runs, the frozen reading after `set_budget` returned stayed within `128 + still_pinned + 2 MiB` in 266 of 266 shrinks, at most −2.0 MiB. At the same shrinks the concurrent reading exceeded the bound in 77, by up to 42.3 MiB. The read-first control, which holds the victims and the new tensor in RAM at once, broke the frozen bound in 10 of 55 and 4 of 56 shrinks, by up to 7.4 MiB, while its quiescent bound held. The frozen scan sees an overshoot that lives inside a `get`, which the quiescent reading cannot see.
+
+**Method.** `--resize-every` now reads `mincore` three ways after each `set_budget` returns (`src/bench/serve/freeze.rs`):
+
+- *Concurrent*, with the clients running, as before. It is reported but not judged.
+- *Frozen*. The resizer suspends both clients with Mach `thread_suspend`, wherever they are. It waits until neither is on the CPU or in an uninterruptible wait, then scans the whole file twice. It accepts the count when the two scans agree, and then resumes the clients. The scan allocates nothing and takes no lock, because a suspended client can hold either one. It is held to the bound.
+- *Quiescent*, through the gate that waits for both clients to drop their guards, as before.
+
+The concurrent and frozen readings swap order from one shrink to the next. During each shrink, a fourth thread also freezes the clients and the resizer at a uniform random delay within the previous shrink's duration. If `set_budget` is still running, that scan is held to `charged_before + pending_before + 2 MiB`. These are the bytes charged when the shrink took the lock, plus the bytes that other clients had uncharged by then but not yet invalidated. `Resize` now reports both.
+
+**Why the freeze cannot invent an overshoot, and what it can miss.** A suspended thread finishes the syscall it is in and stops before its next instruction. The freeze scans only once every thread has stopped and two scans agree, so it reads a state the process really reached. Only the kernel's page reclaim can change the file's pages after that, and reclaim only removes pages, so a frozen reading can be low but never high. The freeze lands at arbitrary points of a `get`: between the victims' `msync` and the tensor's `pread`, between `pread` chunks, while a guard is held, or while a client waits on the lock. A `pread` in progress finishes, which only adds pages, so an overshoot during a read is still there at the scan. An `msync` in progress also finishes, which removes pages. An excess made only of pages inside an `msync` that is already running is therefore missed. It is seen only when a freeze lands before that `msync` starts. This is why the quiescent gate, or a barrier in the client loop that waits for the current `get` to finish, would not answer the question: either one samples only between `get`s, where a transient overshoot has already ended.
+
+**The control.** `--order read-first` (`loader::Order::ReadFirst`, test-only) makes a cold admission read the tensor before it evicts the victims. While that read runs, RAM holds both sets of pages, and the excess is gone before the `get` returns. That is the overshoot the question is about, made on purpose. The frozen bound failed in both control runs, and in a prototype run too (9 of 54, +5.6 MiB). The quiescent bound held in all three, at −2.0 to −2.1 MiB. The concurrent reading exceeded the bound in the control at about the same rate as in the main runs (25 of 55 and 21 of 56, against 13–19 of 52–55), so it cannot tell the two apart. The frozen reading can: 0 of 266 against 14 of 111. A unit test (`a_frozen_scan_sees_a_read_before_its_eviction`) makes the same check on the synthetic file: 14.0 MiB frozen with read-first against 8.0 MiB as built, with a 12 MiB bound.
+
+| run | shrinks | frozen over bound | frozen max excess MiB | concurrent over bound | concurrent max excess MiB | in-flight samples (max vs `charged_before + 2 MiB`) | quiescent max excess MiB | result |
+|---|---|---|---|---|---|---|---|---|
+| main 1 (`serve-resize-frozen.json`) | 55 | 0 | −2.0 | 14 | 25.8 | 30 (−241 MiB) | −2.1 | **PASS** |
+| control: read first (`serve-resize-order-read-first.json`) | 55 | **10** | **+6.2** | 25 | 33.0 | 30 (−232 MiB) | −2.0 | holds: the frozen bound fails |
+| main 2 | 53 | 0 | −2.0 | 13 | 31.5 | 30 (−195 MiB) | −2.3 | **PASS** |
+| control: read first | 56 | **4** | **+7.4** | 21 | 30.3 | 28 (−412 MiB) | −2.0 | holds: the frozen bound fails |
+| main 3 | 53 | 0 | −2.1 | 19 | 31.0 | 31 (−378 MiB) | −2.1 | **PASS** |
+| main 4 | 52 | 0 | −2.0 | 17 | 35.1 | 29 (−120 MiB) | −2.3 | **PASS** |
+| main 5 | 53 | 0 | −2.0 | 14 | 42.3 | 28 (−412 MiB) | −2.1 | **PASS** |
+
+There were 0 hash mismatches and 0 unexplained errors in every run. Each run made 33,700–40,800 good `get`s and 102–112 resizes, and every shrink but one met its deadline. A freeze held the clients a median 76–81 ms (55–131 ms), the two scans plus the settling. In all 957 freezes, the first pair of scans agreed.
+
+**The in-flight check is weak.** No in-flight sample exceeded `charged_before + 2 MiB`, a stricter bound than the one now gated. Review pointed out that a correct loader can exceed it by another client's eviction in flight, so the gate now adds `pending_before`. A recheck run on that build passed every criterion: frozen 0 of 54, in flight 0 of 29, and concurrent 20 of 54 over the bound. It ran at 00:42 UTC with pressure normal and 13.9 of 15.4 GB of swap in use. The closest was still 120 MiB under it, and the medians were 470–670 MiB under. A shrink to the floor evicts in a few large `msync` calls, and a freeze that lands inside one waits for it to finish, so most samples see the shrink's eviction already done. They do show that no cold admission refilled RAM while a shrink ran, which the loader's rule forbids. They do not test the bound near its limit.
+
+**What the numbers rest on.** Questions from the benchmark checklist:
+
+- *Errors.* Every run counted hashes and errors, and both were 0.
+- *Did the work happen.* At the floor, the frozen reading had a median of 122–125 MiB and the quiescent one 125–126 MiB. The frozen reading reached 152–243 MiB when a client held a large tensor through the shrink, which `still_pinned` covers. The control shows that the frozen scan reads a client's state mid-`get`. The unit test `a_frozen_thread_makes_no_progress_and_resumes_after` shows that a suspended thread gets no CPU.
+- *Reproducibility.* There were 5 main runs and 2 controls, alternated as M C M C M M M, plus 4 earlier prototype runs with the same result.
+- *Relevance.* The runs used the real file and serve's sizes: 1024 ↔ 128 MiB every 200 ms for 60 s.
+
+A shrink took a median 103–120 ms, against about 40 ms in the earlier sets. Pressure was at warn during these runs and normal during the earlier ones. That is the likely reason (inferred, not profiled).
 
 ### The error gate, changed
 
@@ -216,6 +255,10 @@ There were 0 other errors. The clients made 117,000–168,000 good `get`s per ru
 
 ### Machine state
 
+The frozen-scan runs ran on 2026-11-27, 00:12–00:20 UTC (four prototype runs at 00:06–00:11), on the same M3 with 16 GB. Swap held 13.0–13.6 GB of a 14.3 GB swap file and fell slightly during the session. Pressure was at warn at every step, and the load average was 6–12 because other agents were running on the machine. Each run held `/tmp/elastic-bench.lock` and used an APFS clone of the model (`cp -c`, checked with `cmp`), as below. `pgrep` found no `loader_real` process at the start or end of any run.
+
+The earlier item 4 sets:
+
 The runs ran on 2026-11-26, 06:22–06:27 and 06:30–06:35 for the rerun, on the M3 with 16 GB, with no game running, though the Riot Client was open. Other agents were building and running benches on the machine, and the load average was 4.4–8.3. Pressure was normal at every pass and every resize step. Swap held 12.02–12.39 GB of a 13.3 GB swap file, and did not grow during any run. Each run held `/tmp/elastic-bench.lock`, which serializes the swap-sensitive benches on this machine, and waited for the other agents' `elastic bench pair` runs to release it.
 
 The runs used an APFS clone of the model (`cp -c`), which has identical bytes, verified with `cmp`, but its own vnode and so its own page cache. Other agents' `loader_real` tests open the original path. Their reads and whole-file invalidations change this bench's `mincore` readings and steal its pages. In an earlier set on the original path, one resize run's quiescent `mincore` read up to 1223 MiB at a 1024 MiB budget while `loader_real` ran, and two hot runs read back up to 850 MiB for 304 MiB stolen. That set is discarded. A once-per-second watcher logged `loader_real` during two resize runs of each set, against the original path only.
@@ -233,6 +276,14 @@ cp -c ~/.cache/qmd/models/hf_tobil_qmd-query-expansion-1.7B-q4_k_m.gguf /tmp/mod
 ./target/release/elastic bench serve --model /tmp/model.gguf --budget 1024 \
 	--pattern hot --resize-every 200 --floor 128 --seconds 60 --evict dontneed \
 	--json docs/bench/serve-resize-evict-dontneed.json
+./target/release/elastic bench serve --model /tmp/model.gguf --budget 1024 \
+	--pattern hot --resize-every 200 --floor 128 --seconds 60 \
+	--json docs/bench/serve-resize-frozen.json
+./target/release/elastic bench serve --model /tmp/model.gguf --budget 1024 \
+	--pattern hot --resize-every 200 --floor 128 --seconds 60 --order read-first \
+	--json docs/bench/serve-resize-order-read-first.json
 ```
+
+`serve-resize.json` and `serve-resize-evict-dontneed.json` predate the frozen scan, so they have no `frozen` or `in_flight` fields.
 
 `--steal-every` (default 4) sets the steal density of the hot pattern, and 0 turns stealing off.

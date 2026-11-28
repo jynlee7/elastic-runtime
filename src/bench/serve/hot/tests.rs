@@ -17,6 +17,7 @@ fn config(file: &TempFile, budget: u64, evict: Evict, warm: Warm) -> Config {
         budget: Bytes(budget),
         evict,
         warm,
+        order: Order::EvictFirst,
     }
 }
 
@@ -105,12 +106,14 @@ fn resizing_under_two_clients_keeps_bytes_right_and_ram_under_budget() {
         "{:?}",
         report.clients
     );
-    // Pressure only takes pages, so the bound holds at any pressure.
-    assert!(
-        passes(&report.criteria, Check::Resident),
-        "{:?}",
-        report.steps
-    );
+    // Pressure only takes pages, so the bounds hold at any pressure.
+    for check in [Check::Resident, Check::Frozen, Check::InFlight] {
+        assert!(
+            passes(&report.criteria, check),
+            "{check:?}: {:?}",
+            report.steps
+        );
+    }
     // Each step reads `mincore` twice and waits for the clients, so it can run late: check that
     // both directions happened, not how many steps fit the second.
     for to in [cycle.floor, Bytes(32 * MIB)] {
@@ -159,10 +162,47 @@ fn a_control_holds_only_when_its_bound_fails() {
         limit: 0.0,
         pass,
     };
-    assert!(holds(Evict::Dontneed, Warm::Pread, &[resident(false)]));
-    assert!(!holds(Evict::Dontneed, Warm::Pread, &[resident(true)]));
-    assert!(holds(Evict::Invalidate, Warm::Pread, &[resident(true)]));
-    assert!(!holds(Evict::Invalidate, Warm::Pread, &[resident(false)]));
+    assert!(holds(
+        Evict::Dontneed,
+        Warm::Pread,
+        Order::EvictFirst,
+        &[resident(false)]
+    ));
+    assert!(!holds(
+        Evict::Dontneed,
+        Warm::Pread,
+        Order::EvictFirst,
+        &[resident(true)]
+    ));
+    assert!(holds(
+        Evict::Invalidate,
+        Warm::Pread,
+        Order::EvictFirst,
+        &[resident(true)]
+    ));
+    assert!(!holds(
+        Evict::Invalidate,
+        Warm::Pread,
+        Order::EvictFirst,
+        &[resident(false)]
+    ));
+    let frozen = |pass| Criterion {
+        check: Check::Frozen,
+        ..resident(pass)
+    };
+    // The read-first control breaks the budget only inside a get, so the quiescent bound may hold.
+    assert!(holds(
+        Evict::Invalidate,
+        Warm::Pread,
+        Order::ReadFirst,
+        &[resident(true), frozen(false)]
+    ));
+    assert!(!holds(
+        Evict::Invalidate,
+        Warm::Pread,
+        Order::ReadFirst,
+        &[resident(false), frozen(true)]
+    ));
 }
 
 #[test]
@@ -221,8 +261,8 @@ fn a_run_with_no_resizes_or_reads_does_not_hold() {
         (Evict::Invalidate, Warm::Pread),
         (Evict::Invalidate, Warm::Fault),
     ] {
-        assert!(holds(evict, warm, &ok));
-        assert!(!holds(evict, warm, &none));
+        assert!(holds(evict, warm, Order::EvictFirst, &ok));
+        assert!(!holds(evict, warm, Order::EvictFirst, &none));
     }
     let resident_fails = Criterion {
         check: Check::Resident,
@@ -233,6 +273,7 @@ fn a_run_with_no_resizes_or_reads_does_not_hold() {
     assert!(!holds(
         Evict::Dontneed,
         Warm::Pread,
+        Order::EvictFirst,
         &[none[0], none[1], resident_fails]
     ));
 }

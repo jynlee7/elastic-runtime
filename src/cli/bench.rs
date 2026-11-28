@@ -120,6 +120,10 @@ struct ServeArgs {
     /// `fault` is a control: no `pread`, so guard reads fault the pages in and must be slow.
     #[arg(long, value_enum, default_value_t = serve::Warm::Pread)]
     warm: serve::Warm,
+    /// With `--resize-every`: `read-first` is a control that reads a cold tensor before evicting
+    /// its victims, so RAM exceeds the budget while the read runs, and the frozen bound must fail.
+    #[arg(long, value_enum, default_value_t = serve::Order::EvictFirst)]
+    order: serve::Order,
     /// Sample `mincore` and the other readings every this many gets.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     stride: u64,
@@ -334,6 +338,9 @@ fn run_warm(args: WarmArgs) -> Result<(), Box<dyn Error>> {
 
 fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     warn_if_pressured()?;
+    if args.order == serve::Order::ReadFirst && args.resize_every.is_none() {
+        return Err("--order read-first needs --resize-every".into());
+    }
     if args.pattern == Pattern::Hot {
         return run_serve_hot(args);
     }
@@ -375,6 +382,7 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
         budget: Bytes(args.budget << 20),
         evict: args.evict,
         warm: args.warm,
+        order: args.order,
     };
     let (markdown, json, holds) = match args.resize_every {
         None => {
@@ -404,12 +412,14 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
             };
             let report = hot::run_resize(&config, cycle, |s| {
                 eprintln!(
-                    "{:.0} ms: to {} MiB in {:.0} ms, still pinned {} MiB, mincore {} concurrent, {} quiescent",
+                    "{:.0} ms: to {} MiB in {:.0} ms, still pinned {} MiB, mincore {} concurrent, {} frozen, {} in flight, {} quiescent",
                     s.at_ms,
                     s.to.0 >> 20,
                     s.took_ms,
                     s.still_pinned.0 >> 20,
                     s.concurrent.0 >> 20,
+                    s.frozen.resident.0 >> 20,
+                    s.in_flight.map_or_else(|| "–".to_owned(), |f| (f.resident.0 >> 20).to_string()),
                     s.quiescent.0 >> 20,
                 );
             })?;

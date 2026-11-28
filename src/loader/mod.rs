@@ -129,12 +129,26 @@ pub enum Warm {
     Fault,
 }
 
+/// When a cold admission evicts its victims. Only [`Loader::open_with`] picks one, for the bench
+/// controls.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    /// The victims leave RAM before the tensor's read starts.
+    #[default]
+    EvictFirst,
+    /// The tensor is read first, so its pages and the victims' share RAM until the eviction
+    /// ends. A control, which must break the budget transiently and nowhere else.
+    ReadFirst,
+}
+
 /// The eviction and warm paths of a [`Loader`]. The default is the design's.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Paths {
     pub evict: Evict,
     pub warm: Warm,
+    pub order: Order,
 }
 
 #[derive(Debug)]
@@ -232,6 +246,12 @@ impl std::error::Error for LoadError {
 /// The outcome of [`Loader::set_budget`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resize {
+    /// Bytes charged when the call took the lock, before it lowered the budget.
+    pub charged_before: Bytes,
+    /// Bytes other threads had uncharged by then but not yet invalidated. Until this call's
+    /// invalidations finish, RAM stays under `charged_before + pending_before` (see the module
+    /// docs).
+    pub pending_before: Bytes,
     /// Bytes charged once the shrink's invalidations finished.
     pub charged_after: Bytes,
     /// How far `charged_after` still exceeds the new budget: pinned and warming bytes, each
@@ -260,6 +280,8 @@ struct State {
     ledger: Residency,
     /// Invalidations handed out by the ledger and not yet finished by the I/O layer.
     invalidating: usize,
+    /// The bytes of their runs: uncharged, and possibly still in RAM.
+    invalidating_bytes: u64,
     /// Tensors whose stolen pages a `get` is reading back. Each is `Resident` and pinned by that
     /// `get`, so an eviction cannot start, and other pinning admissions of it wait.
     rewarming: HashSet<TensorId>,
@@ -331,6 +353,7 @@ impl Loader {
             state: Mutex::new(State {
                 ledger,
                 invalidating: 0,
+                invalidating_bytes: 0,
                 rewarming: HashSet::new(),
             }),
             changed: Condvar::new(),
@@ -386,15 +409,19 @@ impl Loader {
         let started = Instant::now();
         let (resize, invalidation) = {
             let mut st = self.lock();
+            let before = (st.ledger.usage().charged, st.invalidating_bytes);
             let mut resize = st.ledger.set_budget(budget.0.0, self.now());
             let runs = std::mem::take(&mut resize.invalidate);
-            (resize, self.begin_invalidation(&mut st, runs))
+            ((before, resize), self.begin_invalidation(&mut st, runs))
         };
+        let ((charged_before, pending_before), resize) = resize;
         if let Some(invalidation) = invalidation {
             invalidation.run()?;
         }
         let met_deadline = self.wait_for_invalidations(deadline);
         Ok(Resize {
+            charged_before: Bytes(charged_before),
+            pending_before: Bytes(pending_before),
             charged_after: Bytes(resize.charged_after),
             still_pinned: Bytes(resize.still_pinned),
             met_deadline,
@@ -480,6 +507,22 @@ impl Loader {
         Ok(Bytes(
             (self.map.resident_pages()? * sys::page_size()) as u64,
         ))
+    }
+
+    /// [`Loader::resident_bytes`] into a buffer from [`Loader::scan_buffer`], allocating nothing
+    /// and taking no lock, so a bench can call it while the threads that use the loader are
+    /// suspended.
+    #[doc(hidden)]
+    pub fn resident_bytes_into(&self, flags: &mut [libc::c_char]) -> io::Result<Bytes> {
+        Ok(Bytes(
+            (self.map.resident_pages_into(flags)? * sys::page_size()) as u64,
+        ))
+    }
+
+    /// A buffer of one flag per page of the file, for [`Loader::resident_bytes_into`].
+    #[doc(hidden)]
+    pub fn scan_buffer(&self) -> Vec<libc::c_char> {
+        vec![0; self.map.len().div_ceil(sys::page_size())]
     }
 
     /// Bytes of stolen pages that `get`s read back with `pread` since open. No syscalls.
@@ -616,8 +659,14 @@ impl Loader {
         if runs.is_empty() {
             return None;
         }
+        let bytes = runs.iter().map(|r| r.len * PAGE_SIZE).sum();
         st.invalidating += 1;
-        Some(Invalidation { loader: self, runs })
+        st.invalidating_bytes += bytes;
+        Some(Invalidation {
+            loader: self,
+            runs,
+            bytes,
+        })
     }
 
     /// Records that this thread now reads `runs` back. Call it under the same lock hold that took
@@ -720,6 +769,7 @@ impl Drop for Rewarm<'_> {
 struct Invalidation<'l> {
     loader: &'l Loader,
     runs: Vec<PageRun>,
+    bytes: u64,
 }
 
 impl Invalidation<'_> {
@@ -738,7 +788,11 @@ impl Invalidation<'_> {
 
 impl Drop for Invalidation<'_> {
     fn drop(&mut self) {
-        self.loader.lock().invalidating -= 1;
+        {
+            let mut st = self.loader.lock();
+            st.invalidating -= 1;
+            st.invalidating_bytes -= self.bytes;
+        }
         self.loader.changed.notify_all();
     }
 }
@@ -760,10 +814,19 @@ impl<'l> Reading<'l> {
     /// guard.
     fn finish(mut self) -> Result<Option<TensorGuard<'l>>, LoadError> {
         let loader = self.loader;
-        if let Some(evict) = self.evict.take() {
+        let evict = self.evict.take();
+        // The control still evicts its victims when its read fails, so no uncharged page stays.
+        let read_first = match loader.paths.order {
+            Order::ReadFirst => loader.read_pages(self.warm).map(drop),
+            Order::EvictFirst => Ok(()),
+        };
+        if let Some(evict) = evict {
             evict.run()?;
         }
-        loader.read_pages(self.warm)?;
+        read_first?;
+        if loader.paths.order == Order::EvictFirst {
+            loader.read_pages(self.warm)?;
+        }
         let late = {
             let mut st = loader.lock();
             let runs = st.ledger.warmed(self.id, loader.now());
