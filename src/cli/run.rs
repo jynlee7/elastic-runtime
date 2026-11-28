@@ -97,9 +97,8 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         None => socket::default_path()?,
     };
     // Dropped when the runtime returns, which unlinks the socket.
-    // Started before the events file is opened, so a launch the lock rejects leaves the owner's
-    // log alone.
     let _server = Server::start(&socket, &publisher, &tx)?;
+    // Opened after the server starts, so a launch the lock rejects leaves the owner's log alone.
     let mut log = EventLog::create(args.events.as_deref(), &args.model)?;
     let stop = signal::terminated()?;
     // Kept alive until the runtime returns, so a finished script does not end it.

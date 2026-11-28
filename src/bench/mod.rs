@@ -1,6 +1,7 @@
 //! Measurements that decide the runtime's design. All kernel access goes through [`sys`],
 //! the only module here with `unsafe`.
 
+pub mod menu;
 pub mod pair;
 pub mod prefetch;
 pub mod preflight;

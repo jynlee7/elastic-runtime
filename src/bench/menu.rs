@@ -1,0 +1,630 @@
+//! Stage 5 unit 5: the PLAN predicate end to end. `elastic run` holds a small synthetic model, the
+//! menu-bar app subscribes to its socket, and the bench launches Chess, pauses, resumes and quits
+//! Chess. For each action it measures how long the app took to apply a state line that shows it.
+//! Section 3 of `docs/design/stage5-menubar.md` defines each mark.
+//!
+//! Every time here is wall-clock unix seconds, the clock of the `--events` file and of the app's
+//! `ELASTIC_MENU_TRACE`. Launch and quit are stamped by the watcher (the `app` lines). Pause and
+//! resume are stamped by the bench just before it writes the request to its own connection.
+//!
+//! With `delay` set, the app reads through a relay that holds each line for `delay`. That is the
+//! control: a client that is late must make the bench fail.
+
+use std::{
+    collections::HashSet,
+    fs,
+    io::{self, BufRead, BufReader, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    path::{Path, PathBuf},
+    process::{self, Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    resize::{Chess, find_new_chess, poll, quit_running_chess, unix},
+    sys::{process_start, signal},
+};
+use crate::gguf::testutil::model_like;
+use crate::launches::sys::list_pids;
+use crate::stats::Bytes;
+
+const MIB: u64 = 1 << 20;
+/// The design's bar: the app shows an action within this of it.
+pub const LIMIT: f64 = 1.0;
+pub const RUNS: usize = 5;
+/// Quiet time between actions, so each action's lines are alone.
+const SETTLE: Duration = Duration::from_millis(1500);
+const STEP_LIMIT: Duration = Duration::from_secs(8);
+const START_LIMIT: Duration = Duration::from_secs(10);
+const STOP_LIMIT: Duration = Duration::from_secs(10);
+const BETWEEN_RUNS: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(5);
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The `.app` bundle, built by `menubar/make-app.sh`.
+    pub app: PathBuf,
+    pub runs: usize,
+    /// The runtime's budget. The model is a fixed small one that fits it.
+    pub size: Bytes,
+    /// The control: the relay holds each line this long before the app sees it.
+    pub delay: Duration,
+    /// This binary, which runs `elastic run`.
+    pub exe: PathBuf,
+    pub dir: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Launch,
+    Pause,
+    Resume,
+    Quit,
+}
+
+const ACTIONS: [Action; 4] = [Action::Launch, Action::Pause, Action::Resume, Action::Quit];
+
+/// One action in one run.
+#[derive(Clone, Debug, Serialize)]
+pub struct Mark {
+    pub action: Action,
+    pub at: f64,
+    /// The first state line that shows the action, and when the control thread built it.
+    pub seq: Option<u64>,
+    pub line_at: Option<f64>,
+    /// When the app applied a line with that `seq` or a later one.
+    pub shown_at: Option<f64>,
+    /// `shown_at - at`, the number the bar judges.
+    pub lag: Option<f64>,
+    /// Per field: the first line after the action whose value differs from the last line before
+    /// it, and the lag until the app showed it. `None` when no line changed that field.
+    pub fields: Vec<(&'static str, Option<f64>)>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Run {
+    pub void: Option<String>,
+    pub marks: Vec<Mark>,
+    /// Chess's process start to the app showing the launch, which includes the watcher.
+    pub launch_from_start: Option<f64>,
+    pub state_lines: usize,
+    pub trace_lines: usize,
+    /// Over every line the app applied in the run, the time from the control thread building it
+    /// to the app applying it. Footprint and pressure ride on these lines.
+    pub apply_lag_max: Option<f64>,
+    /// How many times the footprint, and the pressure level, changed from one line to the next.
+    pub footprint_changes: usize,
+    pub pressure_changes: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Report {
+    pub delay_ms: u64,
+    pub model_mib: u64,
+    pub runs: Vec<Run>,
+    /// The largest lag per action, `None` when a run never showed it.
+    pub worst: Vec<(Action, Option<f64>)>,
+    pub pass: bool,
+}
+
+pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> {
+    let model = config
+        .dir
+        .join(format!("elastic-menu-{}.gguf", process::id()));
+    model_like(8, 1024, 2048, 8192).write_streaming(&model)?;
+    let _model = Remove(model.clone());
+    let model_len = fs::metadata(&model)?.len();
+    if model_len > config.size.0 {
+        return Err(io::Error::other("the model is larger than the budget"));
+    }
+    quit_running_chess()?;
+    let mut runs = Vec::new();
+    for n in 0..config.runs {
+        if n > 0 {
+            thread::sleep(BETWEEN_RUNS);
+        }
+        let run = match run_one(config, &model, n) {
+            Ok(run) => run,
+            Err(e) => Run {
+                void: Some(e.to_string()),
+                marks: Vec::new(),
+                launch_from_start: None,
+                state_lines: 0,
+                trace_lines: 0,
+                apply_lag_max: None,
+                footprint_changes: 0,
+                pressure_changes: 0,
+            },
+        };
+        on_run(&run);
+        runs.push(run);
+    }
+    let worst: Vec<_> = ACTIONS
+        .iter()
+        .map(|&a| {
+            let lags = runs
+                .iter()
+                .map(|r| r.marks.iter().find(|m| m.action == a)?.lag);
+            let worst = lags.clone().try_fold(0.0_f64, |w, l| Some(w.max(l?)));
+            (a, worst)
+        })
+        .collect();
+    let pass = runs.len() == config.runs
+        && runs.iter().all(|r| r.void.is_none())
+        && worst.iter().all(|(_, w)| w.is_some_and(|w| w <= LIMIT));
+    Ok(Report {
+        delay_ms: config.delay.as_millis() as u64,
+        model_mib: config.size.0 / MIB,
+        runs,
+        worst,
+        pass,
+    })
+}
+
+struct Remove(PathBuf);
+impl Drop for Remove {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// A child that is stopped when dropped.
+struct Proc(Child, libc::c_int);
+impl Proc {
+    fn stop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let _ = signal(self.0.id().cast_signed(), self.1);
+        let deadline = Instant::now() + STOP_LIMIT;
+        while Instant::now() < deadline {
+            if matches!(self.0.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+impl Drop for Proc {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct State {
+    seq: u64,
+    at: f64,
+    budget: Bytes,
+    paused: bool,
+    games: Vec<String>,
+    footprint: Bytes,
+    pressure: String,
+    last_resize: Option<LastResize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LastResize {
+    cause: Cause,
+}
+
+#[derive(Debug, Deserialize)]
+struct Cause {
+    kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AppLine {
+    event: String,
+    at: f64,
+    pid: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "line", rename_all = "lowercase")]
+enum Line {
+    State(State),
+    App(AppLine),
+    Hold,
+}
+
+impl State {
+    fn cause(&self) -> Option<&str> {
+        self.last_resize.as_ref().map(|r| r.cause.kind.as_str())
+    }
+}
+
+/// The events file as it is now. An unfinished last line is skipped.
+fn read_events(path: &Path) -> io::Result<(Vec<State>, Vec<AppLine>)> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let complete = text.rfind('\n').map_or("", |end| &text[..end]);
+    let (mut states, mut apps) = (Vec::new(), Vec::new());
+    for line in complete.lines().filter(|l| !l.trim().is_empty()) {
+        match serde_json::from_str(line).map_err(io::Error::other)? {
+            Line::State(s) => states.push(s),
+            Line::App(a) => apps.push(a),
+            Line::Hold => {}
+        }
+    }
+    Ok((states, apps))
+}
+
+/// `(seq, unix seconds)` for each line the app applied.
+fn read_trace(path: &Path) -> Vec<(u64, f64)> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (seq, at) = l.split_once(' ')?;
+            Some((seq.parse().ok()?, at.parse().ok()?))
+        })
+        .collect()
+}
+
+/// Waits until `find` returns something from the events file.
+fn wait_events<T>(
+    events: &Path,
+    mut find: impl FnMut(&[State], &[AppLine]) -> Option<T>,
+) -> io::Result<Option<T>> {
+    let deadline = Instant::now() + STEP_LIMIT;
+    while Instant::now() < deadline {
+        let (states, apps) = read_events(events)?;
+        if let Some(found) = find(&states, &apps) {
+            return Ok(Some(found));
+        }
+        thread::sleep(POLL);
+    }
+    Ok(None)
+}
+
+fn connect(path: &Path) -> io::Result<UnixStream> {
+    let deadline = Instant::now() + START_LIMIT;
+    loop {
+        match UnixStream::connect(path) {
+            Ok(s) => return Ok(s),
+            Err(e) if Instant::now() >= deadline => return Err(e),
+            Err(_) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+/// Forwards the runtime's lines to the one client that connects to `listen`, each held for
+/// `delay`, and forwards the client's requests at once.
+fn relay(listen: &Path, upstream: &Path, delay: Duration) -> io::Result<()> {
+    let listener = UnixListener::bind(listen)?;
+    let upstream = upstream.to_owned();
+    thread::spawn(move || {
+        let Ok((client, _)) = listener.accept() else {
+            return;
+        };
+        let Ok(server) = connect(&upstream) else {
+            return;
+        };
+        let (Ok(mut requests), Ok(mut lines)) = (server.try_clone(), client.try_clone()) else {
+            return;
+        };
+        thread::spawn(move || {
+            let _ = io::copy(&mut &client, &mut requests);
+        });
+        let (tx, rx) = mpsc::channel::<(Instant, String)>();
+        thread::spawn(move || {
+            for (at, line) in rx {
+                thread::sleep((at + delay).saturating_duration_since(Instant::now()));
+                if lines.write_all(line.as_bytes()).is_err() {
+                    return;
+                }
+            }
+        });
+        for line in BufReader::new(server).lines().map_while(Result::ok) {
+            if tx.send((Instant::now(), line + "\n")).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(())
+}
+
+fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
+    let tag = format!("elastic-menu-{}-{n}", process::id());
+    let (events, trace) = (
+        config.dir.join(format!("{tag}.events")),
+        config.dir.join(format!("{tag}.trace")),
+    );
+    let (socket, relayed) = (
+        config.dir.join(format!("{tag}.sock")),
+        config.dir.join(format!("{tag}r.sock")),
+    );
+    let lock = PathBuf::from(format!("{}.lock", socket.display()));
+    let _cleanup = [&events, &trace, &socket, &relayed, &lock].map(|p| Remove(p.clone()));
+    let mib = config.size.0 / MIB;
+    // Grace 0 makes a quit grow at once, so the quit and its grow are one action.
+    let mut runtime = Proc(
+        Command::new(&config.exe)
+            .arg("run")
+            .arg("--model")
+            .arg(model)
+            .args([
+                "--budget",
+                &mib.to_string(),
+                "--floor",
+                &(mib / 2).to_string(),
+            ])
+            .args(["--grace", "0"])
+            .arg("--events")
+            .arg(&events)
+            .arg("--socket")
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .spawn()?,
+        libc::SIGTERM,
+    );
+    let mut client = connect(&socket)?;
+    let app_socket = if config.delay.is_zero() {
+        socket.clone()
+    } else {
+        relay(&relayed, &socket, config.delay)?;
+        relayed.clone()
+    };
+    let _app = Proc(
+        Command::new(config.app.join("Contents/MacOS/ElasticMenu"))
+            .arg(&app_socket)
+            .env("ELASTIC_MENU_TRACE", &trace)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+        libc::SIGTERM,
+    );
+    // The app shows its first line, so what follows measures changes, not startup.
+    if poll(START_LIMIT, POLL, || !read_trace(&trace).is_empty()).is_none() {
+        return Err(io::Error::other("the app applied no line within 10 s"));
+    }
+    thread::sleep(SETTLE);
+
+    let mut marks: Vec<Mark> = Vec::new();
+    let before: HashSet<i32> = list_pids()?.into_iter().collect();
+    let pid = {
+        let status = Command::new("open").args(["-a", "Chess"]).status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "open -a Chess exited with {status}"
+            )));
+        }
+        find_new_chess(&before)?.ok_or_else(|| io::Error::other("no Chess pid within 10 s"))?
+    };
+    let chess = Chess::arm(pid)?;
+    let t_start = unix(process_start(pid)?);
+    let t_launch = wait_events(&events, |_, apps| {
+        apps.iter()
+            .find(|a| a.event == "launch" && a.pid == pid)
+            .map(|a| a.at)
+    })?
+    .ok_or_else(|| io::Error::other("no launch line in --events"))?;
+    marks.push(mark(Action::Launch, t_launch, &events, &trace, |s| {
+        s.games.iter().any(|g| g == "Chess") && s.cause() == Some("game")
+    })?);
+    thread::sleep(SETTLE);
+
+    for (action, paused) in [(Action::Pause, true), (Action::Resume, false)] {
+        let request = format!("{{\"pause\":{paused}}}\n");
+        let t = unix(SystemTime::now());
+        client.write_all(request.as_bytes())?;
+        marks.push(mark(action, t, &events, &trace, |s| s.paused == paused)?);
+        thread::sleep(SETTLE);
+    }
+
+    chess.quit()?;
+    let t_quit = wait_events(&events, |_, apps| {
+        apps.iter()
+            .find(|a| a.event == "quit" && a.pid == pid)
+            .map(|a| a.at)
+    })?
+    .ok_or_else(|| io::Error::other("no quit line in --events"))?;
+    marks.push(mark(Action::Quit, t_quit, &events, &trace, |s| {
+        s.games.is_empty() && s.cause() == Some("games_quit")
+    })?);
+    thread::sleep(SETTLE);
+
+    let launch_from_start = marks[0].shown_at.map(|t| t - t_start);
+    // Stopping the runtime writes the final lines, so read the counts before it.
+    let states = read_events(&events)?.0;
+    let trace_entries = read_trace(&trace);
+    let apply_lag_max = trace_entries
+        .iter()
+        .filter_map(|&(seq, t)| Some(t - states.iter().find(|s| s.seq == seq)?.at))
+        .reduce(f64::max);
+    let ends: Vec<f64> = marks
+        .iter()
+        .skip(1)
+        .map(|m| m.at)
+        .chain([f64::INFINITY])
+        .collect();
+    for (mark, end) in marks.iter_mut().zip(ends) {
+        mark.fields = fields(&states, &trace_entries, mark.at, end);
+    }
+    let changes = |differs: &dyn Fn(&State, &State) -> bool| {
+        states.windows(2).filter(|w| differs(&w[0], &w[1])).count()
+    };
+    runtime.stop();
+    Ok(Run {
+        void: None,
+        marks,
+        launch_from_start,
+        state_lines: states.len(),
+        trace_lines: trace_entries.len(),
+        apply_lag_max,
+        footprint_changes: changes(&|a, b| a.footprint != b.footprint),
+        pressure_changes: changes(&|a, b| a.pressure != b.pressure),
+    })
+}
+
+/// Per field, the lag until the app showed the first line in `[at, end)` whose value differs from
+/// the last line before `at`. Read after the whole run, so a change that comes late in the
+/// window is counted.
+fn fields(
+    states: &[State],
+    trace: &[(u64, f64)],
+    at: f64,
+    end: f64,
+) -> Vec<(&'static str, Option<f64>)> {
+    let Some(base) = states.iter().rev().find(|s| s.at < at) else {
+        return Vec::new();
+    };
+    let after = |differs: &dyn Fn(&State) -> bool| {
+        let s = states
+            .iter()
+            .find(|s| s.at >= at && s.at < end && differs(s))?;
+        let shown = trace.iter().find(|&&(seq, _)| seq >= s.seq)?.1;
+        Some(shown - at)
+    };
+    vec![
+        ("budget", after(&|s| s.budget != base.budget)),
+        ("cause", after(&|s| s.cause() != base.cause())),
+        ("paused", after(&|s| s.paused != base.paused)),
+        ("games", after(&|s| s.games != base.games)),
+        ("footprint", after(&|s| s.footprint != base.footprint)),
+        ("pressure", after(&|s| s.pressure != base.pressure)),
+    ]
+}
+
+/// Finds the first state line at or after `at` for which `shows` holds, then the app's trace entry
+/// for it, and the same for each field.
+fn mark(
+    action: Action,
+    at: f64,
+    events: &Path,
+    trace: &Path,
+    shows: impl Fn(&State) -> bool,
+) -> io::Result<Mark> {
+    let found = wait_events(events, |states, _| {
+        states.iter().position(|s| s.at >= at && shows(s))
+    })?;
+    // The app gets up to a second beyond the bar to show it, so a late line is measured, not lost.
+    let shown = |seq: u64| {
+        poll(Duration::from_secs(3), POLL, || {
+            read_trace(trace).iter().any(|&(s, _)| s >= seq)
+        })
+        .and_then(|_| read_trace(trace).into_iter().find(|&(s, _)| s >= seq))
+        .map(|(_, t)| t)
+    };
+    let (states, _) = read_events(events)?;
+    let Some(i) = found else {
+        return Ok(Mark {
+            action,
+            at,
+            seq: None,
+            line_at: None,
+            shown_at: None,
+            lag: None,
+            fields: Vec::new(),
+        });
+    };
+    let line = &states[i];
+    let shown_at = shown(line.seq);
+    Ok(Mark {
+        action,
+        at,
+        seq: Some(line.seq),
+        line_at: Some(line.at),
+        shown_at,
+        lag: shown_at.map(|t| t - at),
+        fields: Vec::new(),
+    })
+}
+
+impl Report {
+    pub fn to_markdown(&self) -> String {
+        use std::fmt::Write as _;
+        let ms = |v: Option<f64>| v.map_or("never".to_owned(), |v| format!("{:.0}", v * 1e3));
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "| run | launch ms | pause ms | resume ms | quit ms | publish ms (launch/pause/resume/quit) | launch from Chess start ms | worst apply ms (all lines) | footprint / pressure changes |\n|---|---|---|---|---|---|---|---|---|"
+        );
+        for (i, r) in self.runs.iter().enumerate() {
+            if let Some(v) = &r.void {
+                let _ = writeln!(out, "| {} | void: {v} | | | | | | | |", i + 1);
+                continue;
+            }
+            let lag = |a| ms(r.marks.iter().find(|m| m.action == a).and_then(|m| m.lag));
+            let publish: Vec<_> = r
+                .marks
+                .iter()
+                .map(|m| ms(m.line_at.map(|t| t - m.at)))
+                .collect();
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} / {} |",
+                i + 1,
+                lag(Action::Launch),
+                lag(Action::Pause),
+                lag(Action::Resume),
+                lag(Action::Quit),
+                publish.join(" / "),
+                ms(r.launch_from_start),
+                ms(r.apply_lag_max),
+                r.footprint_changes,
+                r.pressure_changes,
+            );
+        }
+        let _ = writeln!(
+            out,
+            "\n| action | worst lag ms | bar ms | result |\n|---|---|---|---|"
+        );
+        for (a, w) in &self.worst {
+            let ok = w.is_some_and(|w| w <= LIMIT);
+            let _ = writeln!(
+                out,
+                "| {a:?} | {} | {:.0} | {} |",
+                ms(*w),
+                LIMIT * 1e3,
+                if ok { "pass" } else { "fail" }
+            );
+        }
+        let _ = writeln!(
+            out,
+            "\nVerdict: {}",
+            if self.pass { "pass" } else { "fail" }
+        );
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(seq: u64, at: f64, footprint: u64) -> State {
+        State {
+            seq,
+            at,
+            budget: Bytes(0),
+            paused: false,
+            games: Vec::new(),
+            footprint: Bytes(footprint),
+            pressure: "normal".into(),
+            last_resize: None,
+        }
+    }
+
+    #[test]
+    fn a_field_that_changes_late_in_the_window_is_counted() {
+        let states = [state(1, 0.0, 10), state(2, 1.0, 10), state(3, 1.9, 20)];
+        let trace = [(1, 0.1), (2, 1.1), (3, 2.0)];
+        let footprint = |end| {
+            fields(&states, &trace, 0.5, end)
+                .into_iter()
+                .find(|f| f.0 == "footprint")
+                .unwrap()
+                .1
+        };
+        assert!((footprint(5.0).unwrap() - 1.5).abs() < 1e-9);
+        assert_eq!(footprint(1.5), None);
+    }
+}
