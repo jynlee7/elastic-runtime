@@ -405,6 +405,64 @@ mod tests {
         assert_eq!(main, vec![(9, "test.game".to_owned())]);
     }
 
+    /// `Game.app` in a fresh temp dir, its main executable named `main` in `Info.plist`.
+    /// Remove `.parent()` when done.
+    fn game_bundle(test: &str, main: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("elastic-{test}-{}", std::process::id()));
+        let bundle = root.join("Game.app");
+        std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        std::fs::create_dir_all(bundle.join("Contents/Resources")).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), "test.game".into());
+        info.insert("CFBundleExecutable".into(), main.into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(bundle.join("Contents/Info.plist"))
+            .unwrap();
+        bundle
+    }
+
+    fn launches(exe: &Path) -> Vec<(libc::pid_t, String)> {
+        Scans::new().at(0, &[(9, Some(exe.to_str().unwrap()))])
+    }
+
+    #[test]
+    fn symlinked_main_executable_matches_its_target() {
+        let bundle = game_bundle("symlink", "Game");
+        let real = bundle.join("Contents/Resources/real");
+        std::fs::write(&real, "binary").unwrap();
+        std::os::unix::fs::symlink("../Resources/real", bundle.join("Contents/MacOS/Game"))
+            .unwrap();
+        let found = launches(&real);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        assert_eq!(found, vec![(9, "test.game".to_owned())]);
+    }
+
+    #[test]
+    fn main_executable_differing_in_case_matches() {
+        let bundle = game_bundle("case", "game");
+        let on_disk = bundle.join("Contents/MacOS/Game");
+        std::fs::write(&on_disk, "binary").unwrap();
+        let found = launches(&on_disk);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        assert_eq!(found, vec![(9, "test.game".to_owned())]);
+    }
+
+    #[test]
+    fn binary_execed_by_a_script_main_executable_matches() {
+        let bundle = game_bundle("script", "Game");
+        std::fs::write(bundle.join("Contents/MacOS/Game"), "#!/bin/sh\nexec ...\n").unwrap();
+        let real = bundle.join("Contents/Resources/real");
+        std::fs::write(&real, "binary").unwrap();
+        let nested = bundle.join("Contents/Helpers/H.app/Contents/MacOS/H");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, "binary").unwrap();
+        let found = launches(&bundle.join("Contents/MacOS/../Resources/real"));
+        let helper = launches(&nested);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        assert_eq!(found, vec![(9, "test.game".to_owned())]);
+        assert_eq!(helper, []);
+    }
+
     #[test]
     fn unreadable_path_is_retried() {
         let mut scans = Scans::new();
