@@ -31,9 +31,16 @@
 //! ([`Loader::audit`] does the same for every resident tensor). The admission that follows hands
 //! those pages to this `get`, which reads them back with `pread` outside the lock, while the tensor
 //! is `Resident`. A `get` of the tensor waits until that read ends (`State::rewarming`), so no
-//! guard is returned over pages that are not in RAM. If the read fails, the pages go back to the
-//! ledger and the next `get` reads them again. The ledger does not track the read: it is a read in
-//! flight, like an invalidation, and no accounting decision depends on it.
+//! guard is returned over pages the probe found missing. If the read fails, the pages go back to
+//! the ledger and the next `get` reads them again. The ledger does not track the read: it is a read
+//! in flight, like an invalidation, and no accounting decision depends on it.
+//!
+//! The probe costs about 0.25 µs per page, so a tensor of more than 128 pages is sampled first:
+//! 32 random pages, one `mincore` each, and the whole tensor only if one of them is out of RAM. A
+//! hit then costs about 35 µs whatever the tensor's size, not 4 ms for the 15,580-page output
+//! matrix. A dense steal, such as the 60–73% of pages the kernel took under a game, goes unseen
+//! with odds below 1e-12. A sparse one can go unseen, and its pages fault in when the guard is read. For pages
+//! that scattered, a `pread` of each would read them back no faster than the faults do.
 //!
 //! What this buys over invalidating under the lock: hits, unpins, [`Loader::usage`] and the
 //! snapshot half of [`Loader::audit`] never wait behind an `msync` (69–110 ms per GiB measured, so
@@ -74,6 +81,15 @@ use trace::TraceSink;
 
 /// The largest single `pread`, and the size of a read's bounce buffer.
 const CHUNK: usize = 8 << 20;
+
+/// Pages a hit probes one at a time before it probes a larger tensor whole. The kernel's steal of
+/// a share `f` of the tensor's pages goes unseen with probability `(1 - f)^32`: 1e-4 at a quarter,
+/// 3% at a tenth.
+const SAMPLES: u64 = 32;
+
+/// A hit probes a tensor of at most this many pages whole, with no sample first. A page probed
+/// alone costs about as much as 4 probed together.
+const FULL_PROBE_PAGES: u64 = 4 * SAMPLES;
 
 /// The pages `t` touches, which is what the ledger charges for it alone. A tensor that does not
 /// start on a page boundary can touch one page more than its length needs.
@@ -300,6 +316,8 @@ pub struct Loader {
     opened: Instant,
     /// Bytes that rewarms read back with `pread`, since open.
     reread: AtomicU64,
+    /// Pages hit probes have sampled since open. It picks the next sample's page.
+    sampled: AtomicU64,
 }
 
 impl Loader {
@@ -359,6 +377,7 @@ impl Loader {
             changed: Condvar::new(),
             opened: Instant::now(),
             reread: AtomicU64::new(0),
+            sampled: AtomicU64::new(0),
         })
     }
 
@@ -372,8 +391,9 @@ impl Loader {
     /// Fails with `TooLarge` if the tensor alone exceeds the budget, and with `Pinned` if pinned
     /// and warming tensors leave no room. A cold `get` also waits for any invalidation in flight,
     /// and a `get` of a tensor waits for another `get` that is reading its stolen pages back. A
-    /// `get` of a resident tensor probes its pages with `mincore` first, about 0.25 µs per 16 KiB
-    /// page, and reads back with `pread` any the kernel took.
+    /// `get` of a resident tensor probes its pages with `mincore` first and reads back with `pread`
+    /// any the kernel took. The probe takes about 0.25 µs per 16 KiB page for a tensor of up to
+    /// 128 pages, and samples 32 pages of a larger one before it probes the rest.
     pub fn get(&self, id: TensorId) -> Result<TensorGuard<'_>, LoadError> {
         match self.admit(id, Intent::Pin)? {
             Admitted::Hit { rewarm } => {
@@ -597,6 +617,24 @@ impl Loader {
         Ok(missing_runs(&flags, span.start, span))
     }
 
+    /// The runs of a resident tensor's `span` that the kernel took, as a hit sees them. A span of
+    /// more than [`FULL_PROBE_PAGES`] is probed whole only if one of [`SAMPLES`] random pages is out
+    /// of RAM, so a sparse steal can go unseen and its pages fault in when the guard is read.
+    fn stolen_pages(&self, span: Range<u64>) -> io::Result<Vec<PageRun>> {
+        let pages = span.end - span.start;
+        if pages <= FULL_PROBE_PAGES {
+            return self.missing_pages(span);
+        }
+        let first = self.sampled.fetch_add(SAMPLES, Ordering::Relaxed);
+        for n in first..first + SAMPLES {
+            let page = span.start + mix(n) % pages;
+            if !self.map.incore(self.byte_range((page..page + 1).into()))?[0] {
+                return self.missing_pages(span);
+            }
+        }
+        Ok(Vec::new())
+    }
+
     /// Runs the ledger's admission until it answers for this thread.
     fn admit(&self, id: TensorId, intent: Intent) -> Result<Admitted<'_>, LoadError> {
         let mut st = self.lock();
@@ -624,7 +662,7 @@ impl Loader {
             {
                 let span = st.ledger.view().span(id);
                 drop(st);
-                let missing = self.missing_pages(span)?;
+                let missing = self.stolen_pages(span)?;
                 st = self.lock();
                 let at = self.now();
                 st.ledger.stolen_runs(id, missing, at);
@@ -701,6 +739,14 @@ impl Loader {
         }
         Ok(range.len() as u64)
     }
+}
+
+/// Spreads a counter over all 64 bits: the SplitMix64 finalizer.
+fn mix(n: u64) -> u64 {
+    let mut z = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 /// The runs of `span` that `flags` marks out of RAM. `flags[i]` is the state of page `first + i`,

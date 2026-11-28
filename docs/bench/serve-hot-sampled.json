@@ -1,0 +1,228 @@
+{
+  "model": "/Users/leej741/.cache/elastic-bench/model-clone.gguf",
+  "file": 1282438912,
+  "tensors": 311,
+  "hot_tensors": 311,
+  "hot_bytes": 1276487680,
+  "budget": 1610612736,
+  "evict": "invalidate",
+  "warm": "pread",
+  "steal_every": 4,
+  "passes": [
+    {
+      "gets": 311,
+      "hits": 0,
+      "misses": 311,
+      "stolen": 0,
+      "stolen_in_ram": 0,
+      "reread": 0,
+      "get_ns": 490786377,
+      "touch_ns": 150601289,
+      "pages_touched": 78221,
+      "major_faults": 0,
+      "mismatches": 0,
+      "errors": {
+        "pinned": 0,
+        "too_large": 0,
+        "too_large_after_shrink": 0,
+        "other": []
+      },
+      "resident": 1276493824,
+      "system": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4983,
+        "active": 174824,
+        "inactive": 211721,
+        "speculative": 16368,
+        "wired": 219245,
+        "compressor": 383741,
+        "purgeable": 2,
+        "swap": {
+          "used": 16344219648,
+          "total": 17179869184
+        },
+        "pressure": "warn"
+      }
+    },
+    {
+      "gets": 311,
+      "hits": 311,
+      "misses": 0,
+      "stolen": 0,
+      "stolen_in_ram": 0,
+      "reread": 0,
+      "get_ns": 4715531,
+      "touch_ns": 78120296,
+      "pages_touched": 78221,
+      "major_faults": 0,
+      "mismatches": 0,
+      "errors": {
+        "pinned": 0,
+        "too_large": 0,
+        "too_large_after_shrink": 0,
+        "other": []
+      },
+      "resident": 1276493824,
+      "system": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4983,
+        "active": 174824,
+        "inactive": 211721,
+        "speculative": 16368,
+        "wired": 219245,
+        "compressor": 383741,
+        "purgeable": 2,
+        "swap": {
+          "used": 16344219648,
+          "total": 17179869184
+        },
+        "pressure": "warn"
+      }
+    },
+    {
+      "gets": 311,
+      "hits": 311,
+      "misses": 0,
+      "stolen": 319127552,
+      "stolen_in_ram": 0,
+      "reread": 319127552,
+      "get_ns": 1631779751,
+      "touch_ns": 76078577,
+      "pages_touched": 78221,
+      "major_faults": 0,
+      "mismatches": 0,
+      "errors": {
+        "pinned": 0,
+        "too_large": 0,
+        "too_large_after_shrink": 0,
+        "other": []
+      },
+      "resident": 1276493824,
+      "system": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 3990,
+        "active": 201946,
+        "inactive": 202377,
+        "speculative": 10573,
+        "wired": 216134,
+        "compressor": 376128,
+        "purgeable": 0,
+        "swap": {
+          "used": 16344219648,
+          "total": 17179869184
+        },
+        "pressure": "warn"
+      }
+    },
+    {
+      "gets": 311,
+      "hits": 311,
+      "misses": 0,
+      "stolen": 319127552,
+      "stolen_in_ram": 0,
+      "reread": 319127552,
+      "get_ns": 2299275744,
+      "touch_ns": 115004546,
+      "pages_touched": 78221,
+      "major_faults": 0,
+      "mismatches": 0,
+      "errors": {
+        "pinned": 0,
+        "too_large": 0,
+        "too_large_after_shrink": 0,
+        "other": []
+      },
+      "resident": 1274101760,
+      "system": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4670,
+        "active": 181455,
+        "inactive": 166861,
+        "speculative": 13553,
+        "wired": 232521,
+        "compressor": 412209,
+        "purgeable": 10,
+        "swap": {
+          "used": 16335831040,
+          "total": 17179869184
+        },
+        "pressure": "warn"
+      }
+    },
+    {
+      "gets": 311,
+      "hits": 311,
+      "misses": 0,
+      "stolen": 319127552,
+      "stolen_in_ram": 0,
+      "reread": 321519616,
+      "get_ns": 2318230641,
+      "touch_ns": 153469748,
+      "pages_touched": 78221,
+      "major_faults": 0,
+      "mismatches": 0,
+      "errors": {
+        "pinned": 0,
+        "too_large": 0,
+        "too_large_after_shrink": 0,
+        "other": []
+      },
+      "resident": 1268793344,
+      "system": {
+        "page_size": 16384,
+        "total": 17179869184,
+        "free": 4016,
+        "active": 185715,
+        "inactive": 169213,
+        "speculative": 15581,
+        "wired": 226961,
+        "compressor": 409930,
+        "purgeable": 0,
+        "swap": {
+          "used": 16319053824,
+          "total": 17179869184
+        },
+        "pressure": "warn"
+      }
+    }
+  ],
+  "probe": {
+    "gets": 635,
+    "pages": 78620,
+    "ns": 6501569,
+    "us_per_page": 0.0826961205800051,
+    "touch_us_per_page": 0.9980783515644874,
+    "largest": "output.weight",
+    "largest_pages": 15580,
+    "largest_us": {
+      "median": 34.458,
+      "min": 34.458,
+      "max": 34.458
+    }
+  },
+  "criteria": [
+    {
+      "check": "hashes",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true
+    },
+    {
+      "check": "errors",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true
+    },
+    {
+      "check": "hit-rate",
+      "value": 1.0,
+      "limit": 0.99,
+      "pass": true
+    }
+  ],
+  "holds": true
+}
