@@ -221,6 +221,14 @@ fn a_change_that_does_not_resize_is_published_within_100_ms() {
     let (loader, stop, options) = (&loader, &stop, &options);
     thread::scope(|scope| {
         let runtime = scope.spawn(move || run(loader, options, &inputs, &mut log, stop));
+        // A failed check must still stop the runtime, or the scope waits on it forever.
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Relaxed);
+            }
+        }
+        let _stop = Stop(stop);
         // Let the startup state and its warm pass settle, so the 1 s refresh is far off.
         thread::sleep(Duration::from_millis(300));
         let lags = [
