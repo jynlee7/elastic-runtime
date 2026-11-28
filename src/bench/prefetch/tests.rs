@@ -221,7 +221,7 @@ fn only_the_last_prompt_ubatch_reads_the_head() {
     assert_eq!(shape(1500), [false, false, true]);
 }
 
-/// What a patched `llama-eval-callback` read on each of [`MODEL_FILES`]: one prompt ubatch, then
+/// What a patched `llama-eval-callback` read on Metal for each of [`MODEL_FILES`]: one prompt ubatch, then
 /// one decode step. `docs/design/probes/stage4_recorded/` has the patch and the reducer.
 const RECORDED: [&str; 3] = [
     include_str!("recorded/query-expansion-1.7b-q4_k_m.txt"),

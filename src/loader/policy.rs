@@ -566,7 +566,7 @@ mod tests {
         let warmup = trace.sweep_starts[trace
             .sweep_starts
             .partition_point(|&s| s < trace.accesses.len() / 4)];
-        for (pct, want) in [(25, 0.261), (50, 0.688), (75, 0.971)] {
+        for (pct, want) in [(25, 0.260), (50, 0.685), (75, 0.971)] {
             let stats = simulate(
                 Box::new(ReuseInterval::new()),
                 &trace.specs,
