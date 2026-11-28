@@ -4,7 +4,7 @@
 
 use std::{
     fs,
-    io::{BufRead, BufReader, ErrorKind, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     os::{
         fd::FromRawFd,
         unix::{fs::FileTypeExt, net::UnixStream},
@@ -338,49 +338,88 @@ fn a_client_that_reads_nothing_skips_to_the_latest_line() {
     runtime.terminate();
 }
 
-#[test]
-fn two_runtimes_started_together_on_one_path_never_both_bind() {
-    let (model, dir) = (model(), Dir::new());
-    let socket = dir.join("s.sock");
+/// Runs `elastic run` on `socket` with the given events file, killed when dropped.
+struct Spawned(Child);
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_on(model: &TempFile, dir: &Dir, socket: &Path, events: &Path) -> Spawned {
     fs::write(dir.join("script"), "").unwrap();
-    let spawn = |name: &str| {
+    Spawned(
         Command::new(env!("CARGO_BIN_EXE_elastic"))
             .args(["run", "--model"])
             .arg(model.path())
             .args(["--budget", "64", "--floor", "8", "--script"])
             .arg(dir.join("script"))
             .arg("--events")
-            .arg(dir.join(name))
+            .arg(events)
             .arg("--socket")
-            .arg(&socket)
+            .arg(socket)
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap()
-    };
-    let (mut a, mut b) = (spawn("a"), spawn("b"));
-    let loser = loop {
-        if let Some(status) = a.try_wait().unwrap() {
-            assert!(!status.success());
-            break "a";
-        }
-        if let Some(status) = b.try_wait().unwrap() {
-            assert!(!status.success());
-            break "b";
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
-    let (winner, loser) = if loser == "a" {
+            .unwrap(),
+    )
+}
+
+/// The stderr of a runtime that exits with an error, within a deadline.
+fn failure_of(runtime: Spawned) -> String {
+    let mut runtime = runtime;
+    wait_for("the loser's exit", || {
+        runtime.0.try_wait().unwrap().is_some()
+    });
+    assert_eq!(runtime.0.try_wait().unwrap().unwrap().code(), Some(1));
+    let mut stderr = String::new();
+    runtime
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    stderr
+}
+
+#[test]
+fn two_runtimes_started_together_on_one_path_never_both_bind() {
+    let (model, dir) = (model(), Dir::new());
+    let socket = dir.join("s.sock");
+    let (mut a, mut b) = (
+        spawn_on(&model, &dir, &socket, &dir.join("a")),
+        spawn_on(&model, &dir, &socket, &dir.join("b")),
+    );
+    // Exactly one exits, and it exits with an error.
+    wait_for("one runtime to exit", || {
+        a.0.try_wait().unwrap().is_some() || b.0.try_wait().unwrap().is_some()
+    });
+    let (winner, loser) = if a.0.try_wait().unwrap().is_some() {
         (&mut b, a)
     } else {
         (&mut a, b)
     };
-    let stderr = String::from_utf8_lossy(&loser.wait_with_output().unwrap().stderr).into_owned();
+    let stderr = failure_of(loser);
     assert!(stderr.contains("already"), "{stderr}");
-    // The winner serves the path.
+    // The winner serves the path and keeps running.
     Client::new(connect(&socket, None)).next().unwrap();
-    assert!(winner.try_wait().unwrap().is_none());
-    let _ = winner.kill();
-    let _ = winner.wait();
+    assert!(winner.0.try_wait().unwrap().is_none());
+}
+
+#[test]
+fn a_rejected_runtime_leaves_the_owners_events_file_alone() {
+    let (model, dir) = (model(), Dir::new());
+    let socket = dir.join("s.sock");
+    let events = dir.join("events");
+    let _owner = spawn_on(&model, &dir, &socket, &events);
+    Client::new(connect(&socket, None)).next().unwrap();
+    let before = fs::read_to_string(&events).unwrap();
+    assert!(!before.is_empty());
+    let stderr = failure_of(spawn_on(&model, &dir, &socket, &events));
+    assert!(stderr.contains("already"), "{stderr}");
+    assert!(fs::read_to_string(&events).unwrap().starts_with(&before));
 }
 
 #[test]

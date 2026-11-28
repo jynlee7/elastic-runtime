@@ -89,8 +89,6 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         hold: args.hold,
         paused: args.paused,
     };
-    let mut log = EventLog::create(args.events.as_deref(), &args.model)?;
-    let stop = signal::terminated()?;
 
     let (tx, inputs) = mpsc::channel();
     let publisher = Arc::new(Publisher::default());
@@ -99,7 +97,11 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         None => socket::default_path()?,
     };
     // Dropped when the runtime returns, which unlinks the socket.
+    // Started before the events file is opened, so a launch the lock rejects leaves the owner's
+    // log alone.
     let _server = Server::start(&socket, &publisher, &tx)?;
+    let mut log = EventLog::create(args.events.as_deref(), &args.model)?;
+    let stop = signal::terminated()?;
     // Kept alive until the runtime returns, so a finished script does not end it.
     let _inputs = tx.clone();
     let _sources = match &args.script {
