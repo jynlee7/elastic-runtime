@@ -1,16 +1,104 @@
 import XCTest
 @testable import ElasticMenuCore
 
+private let fixtureURL = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("fixtures/state.json")
+
+/// The fixture is a line from the Rust serializer (`menubar_fixture_matches_the_serializer`).
+private func fixture() throws -> Data { try Data(contentsOf: fixtureURL) }
+
+private func decode(_ json: [String: Any]) throws -> RuntimeState {
+    try JSONDecoder().decode(RuntimeState.self, from: JSONSerialization.data(withJSONObject: json))
+}
+
+private func fixtureObject() throws -> [String: Any] {
+    try XCTUnwrap(JSONSerialization.jsonObject(with: fixture()) as? [String: Any])
+}
+
 final class RuntimeStateTests: XCTestCase {
-    func testDecodesStateLineAndIgnoresUnknownKeys() throws {
-        let line = #"{"line":"state","seq":7,"at":1.5,"budget":2147483648,"paused":true,"extra":[1]}"#
-        let state = try JSONDecoder().decode(RuntimeState.self, from: Data(line.utf8))
-        XCTAssertEqual(state, RuntimeState(seq: 7, at: 1.5, budget: 2_147_483_648, paused: true))
+    func testDecodesTheRustFixture() throws {
+        let state = try JSONDecoder().decode(RuntimeState.self, from: fixture())
+        let mib: UInt64 = 1 << 20
+        XCTAssertEqual(
+            state,
+            RuntimeState(
+                seq: 7, at: 1_700_000_001.5, budget: 2048 * mib, full: 6144 * mib, floor: 2048 * mib,
+                footprint: 1536 * mib, pressure: .warn, paused: false, games: ["Chess"],
+                lastResize: .init(at: 1_700_000_001.0, from: 6144 * mib, to: 2048 * mib, cause: .game("Chess"))))
+        XCTAssertEqual(
+            state.rows,
+            [
+                "Budget 2.0 of 6.0 GiB", "Footprint 1.5 GiB", "Memory pressure warn", "Playing Chess",
+                "Last resize shrank for Chess",
+            ])
+    }
+
+    /// Every field the app reads must fail the decode when the runtime renames it.
+    func testRenamingAnyReadFieldFails() throws {
+        let object = try fixtureObject()
+        for key in ["seq", "at", "budget", "full", "floor", "footprint", "pressure", "paused", "games", "last_resize"] {
+            var renamed = object
+            renamed["\(key)_renamed"] = renamed.removeValue(forKey: key)
+            XCTAssertThrowsError(try decode(renamed), "renaming \(key) must fail")
+        }
+        for (path, keys) in [("last_resize", ["at", "from", "to", "cause"]), ("last_resize.cause", ["kind", "name"])] {
+            for key in keys {
+                var root = object
+                var resize = try XCTUnwrap(root["last_resize"] as? [String: Any])
+                if path == "last_resize" {
+                    resize["\(key)_renamed"] = resize.removeValue(forKey: key)
+                } else {
+                    var cause = try XCTUnwrap(resize["cause"] as? [String: Any])
+                    cause["\(key)_renamed"] = cause.removeValue(forKey: key)
+                    resize["cause"] = cause
+                }
+                root["last_resize"] = resize
+                XCTAssertThrowsError(try decode(root), "renaming \(path).\(key) must fail")
+            }
+        }
+    }
+
+    func testIgnoresUnknownKeysAndAcceptsNullLastResize() throws {
+        var object = try fixtureObject()
+        object["added_later"] = [1]
+        object["last_resize"] = NSNull()
+        let state = try decode(object)
+        XCTAssertNil(state.lastResize)
+        XCTAssertEqual(state.rows.last, "No resize yet")
+    }
+
+    func testCauseTable() throws {
+        let cases: [(String, String)] = [
+            (#"{"kind":"game","name":"Chess"}"#, "shrank for Chess"),
+            (#"{"kind":"pressure"}"#, "shrank for memory pressure"),
+            (#"{"kind":"games_quit","name":"Chess"}"#, "grew after Chess quit"),
+            (#"{"kind":"pressure_eased"}"#, "grew after pressure eased"),
+            (#"{"kind":"paused"}"#, "grew, resizing paused"),
+            (#"{"kind":"resumed"}"#, "shrank when resizing resumed"),
+        ]
+        for (json, text) in cases {
+            let cause = try JSONDecoder().decode(RuntimeState.Cause.self, from: Data(json.utf8))
+            XCTAssertEqual(cause.menuText, text)
+        }
+        XCTAssertThrowsError(try JSONDecoder().decode(RuntimeState.Cause.self, from: Data(#"{"kind":"new"}"#.utf8)))
+    }
+
+    func testPausedTitleAndLabel() throws {
+        var object = try fixtureObject()
+        object["paused"] = true
+        XCTAssertEqual(try decode(object).title, "2.0G \u{23F8}")
+        XCTAssertEqual(RuntimeState.pauseTitle, "Pause resizing (keep full budget)")
     }
 
     func testSplitterKeepsPartialTailAcrossReads() {
         var splitter = LineSplitter()
         XCTAssertEqual(splitter.feed(Data("ab\ncd".utf8)), [Data("ab".utf8)])
         XCTAssertEqual(splitter.feed(Data("e\n\n".utf8)), [Data("cde".utf8), Data()])
+    }
+
+    func testDefaultSocketPath() {
+        let path = defaultSocketPath()
+        XCTAssertTrue(path.hasSuffix("/elastic-\(getuid()).sock"), path)
+        XCTAssertLessThan(path.utf8.count, 104)
     }
 }

@@ -124,3 +124,63 @@ impl EventLog {
         file.write_all(text.as_bytes())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::*;
+    const MIB: u64 = 1 << 20;
+
+    const FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/menubar/Tests/fixtures/state.json"
+    );
+
+    /// The line the menu-bar app's contract test decodes. It comes from the real serializer, so
+    /// renaming or retyping a field here fails this test until the fixture is regenerated, and
+    /// then fails `swift test` if the app still reads the old name.
+    fn state_line() -> String {
+        let at = |secs: f64| UNIX_EPOCH + Duration::from_secs_f64(secs);
+        let state = RuntimeState {
+            seq: 7,
+            at: at(1_700_000_001.5),
+            budget: Bytes(2048 * MIB),
+            full: Bytes(6144 * MIB),
+            floor: Bytes(2048 * MIB),
+            charged: Bytes(512 * MIB),
+            pinned: Bytes(0),
+            footprint: Bytes(1536 * MIB),
+            pressure: PressureLevel::Warn,
+            paused: false,
+            games: vec!["Chess".into()],
+            last_resize: Some(ResizeRecord {
+                at: at(1_700_000_001.0),
+                from: Bytes(6144 * MIB),
+                to: Bytes(2048 * MIB),
+                cause: Cause::Game {
+                    name: "Chess".into(),
+                },
+                took_ms: 300,
+                met_deadline: true,
+                still_pinned: Bytes(0),
+            }),
+            warming: false,
+        };
+        serde_json::to_string(&EventLine::State(&state)).unwrap() + "\n"
+    }
+
+    #[test]
+    fn menubar_fixture_matches_the_serializer() {
+        let line = state_line();
+        if std::env::var_os("ELASTIC_UPDATE_FIXTURE").is_some() {
+            fs::write(FIXTURE, &line).unwrap();
+        }
+        let committed = fs::read_to_string(FIXTURE).unwrap_or_default();
+        assert_eq!(
+            committed, line,
+            "menubar/Tests/fixtures/state.json drifted from RuntimeState. \
+             Regenerate with ELASTIC_UPDATE_FIXTURE=1 cargo test menubar_fixture, then run swift test in menubar/"
+        );
+    }
+}

@@ -7,12 +7,12 @@ except FileNotFoundError: pass
 srv = socket.socket(socket.AF_UNIX); srv.bind(path); os.chmod(path, 0o600); srv.listen()
 lock = threading.Condition(); state = {"seq": 0, "paused": False}; GiB = 1 << 30
 def snapshot():
-    s = state["seq"]; shrunk = (s // 4) % 2 == 1
+    s = state["seq"]; shrunk = (s // 4) % 2 == 1 and not state["paused"]
     return {"line": "state", "seq": s, "at": time.time(), "budget": 2*GiB if shrunk else 6*GiB,
             "full": 6*GiB, "floor": 2*GiB, "charged": 0, "pinned": 0, "footprint": (300 + s) << 20,
             "pressure": "normal", "paused": state["paused"], "games": ["Chess"] if shrunk else [],
             "last_resize": {"at": time.time(), "from": 6*GiB, "to": 2*GiB, "took_ms": 300,
-                            "cause": {"kind": "game", "name": "Chess"}, "met_deadline": True,
+                            "cause": {"kind": "game", "name": "Chess"} if not state["paused"] else {"kind": "paused"}, "met_deadline": True,
                             "still_pinned": 0}, "warming": False}
 def tick():
     while True:
@@ -21,7 +21,12 @@ def tick():
 def client(conn):
     def reader():
         for line in conn.makefile():
-            msg = json.loads(line); print("client says", msg, flush=True)
+            try:
+                msg = json.loads(line)
+                if set(msg) != {"pause"} or not isinstance(msg["pause"], bool): raise ValueError(line)
+            except (ValueError, TypeError):
+                conn.close(); return  # like the runtime, an unparseable request closes the connection
+            print("client says", msg, flush=True)
             with lock: state["paused"] = msg["pause"]; state["seq"] += 1; lock.notify_all()
     threading.Thread(target=reader, daemon=True).start()
     seen = -1
