@@ -71,8 +71,10 @@ pub struct Shortfall {
     pub demand: Bytes,
     /// `demand` minus the cheap room: what must move into the compressor and swap.
     pub displaced: Bytes,
-    /// The most swap the machine may already use, `ram - displaced`.
+    /// The most swap the machine may already use, `ram - displaced`, or 0 when `displaced`
+    /// alone exceeds RAM.
     pub swap_ceiling: Bytes,
+    pub ram: Bytes,
     pub swap_used: Bytes,
 }
 
@@ -80,7 +82,7 @@ impl Shortfall {
     /// How much memory must be freed. Each byte freed, whether a process's resident memory or
     /// its swapped memory, lowers `swap_used + displaced` by one.
     pub fn over_by(&self) -> Bytes {
-        Bytes(self.swap_used.0 - self.swap_ceiling.0)
+        Bytes((self.swap_used.0 + self.displaced.0).saturating_sub(self.ram.0))
     }
 }
 
@@ -89,11 +91,12 @@ pub fn decide(machine: &Machine, session: &Session) -> Result<(), Shortfall> {
     let demand = Bytes(session.budget.0 + session.alloc.0);
     let displaced = Bytes(demand.0.saturating_sub(machine.cheap_room.0));
     let swap_ceiling = Bytes(machine.ram.0.saturating_sub(displaced.0));
-    if machine.swap_used > swap_ceiling {
+    if machine.swap_used.0 + displaced.0 > machine.ram.0 {
         Err(Shortfall {
             demand,
             displaced,
             swap_ceiling,
+            ram: machine.ram,
             swap_used: machine.swap_used,
         })
     } else {
@@ -306,6 +309,25 @@ mod tests {
         let got = decide(&machine(14030, 119), &session(5120, 4096)).unwrap_err();
         assert_eq!(got.displaced, Bytes((9216 - 119) * MIB));
         assert_eq!(got.swap_ceiling, Bytes((RAM - 9216 + 119) * MIB));
+    }
+
+    /// A session larger than RAM is refused even with no swap in use.
+    #[test]
+    fn displaced_beyond_ram_is_refused_with_and_without_swap() {
+        let s = session(5120, 4096);
+        let small = Machine {
+            ram: Bytes(8192 * MIB),
+            ..machine(0, 512)
+        };
+        let got = decide(&small, &s).unwrap_err();
+        assert_eq!(got.swap_ceiling, Bytes(0));
+        assert_eq!(got.over_by(), Bytes((8704 - 8192) * MIB));
+        let swapped = Machine {
+            swap_used: Bytes(1000 * MIB),
+            ..small
+        };
+        let got = decide(&swapped, &s).unwrap_err();
+        assert_eq!(got.over_by(), Bytes((8704 + 1000 - 8192) * MIB));
     }
 
     #[test]
