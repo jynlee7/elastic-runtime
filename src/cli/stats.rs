@@ -28,7 +28,7 @@ struct Report {
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     loop {
         let footprint = match args.pid {
-            Some(pid) => process_footprint(pid)?,
+            Some(pid) => process_footprint(pid).map_err(|err| pid_error(pid, &err))?,
             None => self_footprint()?,
         };
         let report = Report {
@@ -45,4 +45,12 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         };
         thread::sleep(Duration::from_millis(ms));
     }
+}
+
+fn pid_error(pid: i32, err: &io::Error) -> String {
+    let hint = match err.kind() {
+        ErrorKind::PermissionDenied => "; it is owned by another user, run with sudo",
+        _ => "",
+    };
+    format!("footprint of pid {pid}: {err}{hint}")
 }
