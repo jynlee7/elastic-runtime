@@ -73,6 +73,12 @@ pub fn page_size() -> Result<u64> {
     sysctl(c"hw.pagesize")
 }
 
+/// A `vm.page_*_count` counter, in pages. Unlike `host_statistics64`, these sysctls are not
+/// rate-limited for third-party processes, so each read is live.
+pub fn page_count(name: &CStr) -> Result<u32> {
+    sysctl(name)
+}
+
 pub fn pressure_level() -> Result<i32> {
     sysctl(c"kern.memorystatus_vm_pressure_level")
 }

@@ -3,6 +3,7 @@
 
 pub mod pair;
 pub mod prefetch;
+pub mod preflight;
 pub mod release;
 pub mod resize;
 pub mod serve;
