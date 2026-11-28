@@ -63,9 +63,9 @@ final class RuntimeClientTests: XCTestCase {
 
         XCTAssertNotNil(events.wait(isPaused(false)), "no state line on connect")
         client.setPaused(true)
-        XCTAssertNotNil(events.wait(isPaused(true)), "pause was not acknowledged by a state line")
+        let paused = try XCTUnwrap(events.wait(isPaused(true)), "pause was not acknowledged by a state line")
         client.setPaused(false)
-        XCTAssertNotNil(events.wait(isPaused(false)))
+        XCTAssertNotNil(events.wait(after: paused, isPaused(false)), "resume was not acknowledged")
     }
 
     func testReconnectsAfterTheRuntimeRestarts() throws {
