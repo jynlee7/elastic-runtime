@@ -39,5 +39,5 @@ Apple M3, 16 GB, macOS 26. The CI runner is arm64 macOS but has different memory
 - [x] 1c. Launch watcher
 - [x] 2. Streaming loader ([design](docs/design/stage2-loader.md) chosen by arena; 5 PRs)
 - [ ] 3. Elastic resizing ([design](docs/design/stage3-elastic.md)). All units merged; the end-to-end check fails at full size on this machine (it cannot keep 5 GiB resident with swap nearly full), see [resize](docs/bench/resize.md). Needs a rerun with about 5 GB freed.
-- [x] 4. Learned prefetch ([design](docs/design/stage4-prefetch.md): online reuse-interval eviction, scored on held-out generated traces). Verified on generated traces; checking the order against a recorded llama.cpp run is open (#37).
+- [x] 4. Learned prefetch ([design](docs/design/stage4-prefetch.md): online reuse-interval eviction, scored on held-out generated traces). Verified on generated traces whose order inside each block matches a recorded llama.cpp CPU run (#37); a Metal run is not recorded (#40).
 - [ ] 5. Menu-bar app (Swift `MenuBarExtra` vs a Rust tray crate, decided via `architect` once stage 3 exposes state)

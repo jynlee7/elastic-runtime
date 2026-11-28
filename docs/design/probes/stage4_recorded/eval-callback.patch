@@ -1,0 +1,78 @@
+diff --git a/examples/eval-callback/eval-callback.cpp b/examples/eval-callback/eval-callback.cpp
+index 703ce13..764fb0e 100644
+--- a/examples/eval-callback/eval-callback.cpp
++++ b/examples/eval-callback/eval-callback.cpp
+@@ -5,9 +5,37 @@
+ #include "llama.h"
+ 
+ #include <clocale>
++#include <cstdlib>
++#include "ggml-backend.h"
+ #include <string>
+ #include <vector>
+ 
++// elastic-runtime #37: per computed node, in compute order, every source that lives in a
++// weights buffer (through views). One line per node that reads a weight.
++static bool er_weights_cb(struct ggml_tensor * t, bool ask, void *) {
++    if (ask) {
++        return true;
++    }
++    std::string names;
++    for (int i = 0; i < GGML_MAX_SRC; ++i) {
++        const ggml_tensor * s = t->src[i];
++        if (!s) {
++            continue;
++        }
++        if (s->view_src) {
++            s = s->view_src;
++        }
++        if (s->buffer && ggml_backend_buffer_get_usage(s->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
++            names += "\t";
++            names += s->name;
++        }
++    }
++    if (!names.empty()) {
++        LOG("ER_W\t%s\t%s%s\n", ggml_op_desc(t), t->name, names.c_str());
++    }
++    return true;
++}
++
+ static bool run(llama_context * ctx, const common_params & params) {
+     const llama_model * model = llama_get_model(ctx);
+     const llama_vocab * vocab = llama_model_get_vocab(model);
+@@ -32,6 +60,17 @@ static bool run(llama_context * ctx, const common_params & params) {
+         return false;
+     }
+ 
++    // elastic-runtime #37: one decode step after the prompt, marked in the log.
++    if (getenv("ER_DECODE")) {
++        LOG("### decode step\n");
++        std::vector<llama_token> next = { tokens.back() };
++        common_batch b2 = common_batch_get_one(ctx, next);
++        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, b2.get())) {
++            LOG_ERR("%s : failed to eval decode step\n", __func__);
++            return false;
++        }
++    }
++
+     return true;
+ }
+ 
+@@ -44,7 +83,7 @@ int main(int argc, char ** argv) {
+ 
+     common_init();
+ 
+-    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_COMMON)) {
++    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_DEBUG)) {
+         return 1;
+     }
+ 
+@@ -53,7 +92,7 @@ int main(int argc, char ** argv) {
+ 
+     // pass the callback to the backend scheduler
+     // it will be executed for each node during the graph computation
+-    params.cb_eval = common_debug_cb_eval;
++    params.cb_eval = getenv("ER_WEIGHTS") ? er_weights_cb : common_debug_cb_eval;
+     params.cb_eval_user_data = &cb_data;
+     params.warmup = false;
+ 

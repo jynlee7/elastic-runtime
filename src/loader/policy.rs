@@ -557,15 +557,16 @@ mod tests {
         assert_eq!(by_index, irregular);
     }
 
-    /// Hit rates the design's probe printed for its predictor with eviction only, on `qmd` seed
-    /// 11 at 25%, 50% and 75% of the working set, scored after the first quarter.
+    /// Hit rates of the predictor with eviction only, on `qmd` seed 11 at 25%, 50% and 75% of the
+    /// working set, scored after the first quarter. The design's probe printed 0.258, 0.683 and
+    /// 0.971 on the block order inferred before the recorded one (#37).
     #[test]
-    fn reuse_interval_reproduces_the_probes_qmd_hit_rates() {
+    fn reuse_interval_keeps_its_qmd_hit_rates() {
         let trace = generate(&fixtures(), Workload::Qmd, 11);
         let warmup = trace.sweep_starts[trace
             .sweep_starts
             .partition_point(|&s| s < trace.accesses.len() / 4)];
-        for (pct, probe) in [(25, 0.258), (50, 0.683), (75, 0.971)] {
+        for (pct, want) in [(25, 0.261), (50, 0.688), (75, 0.971)] {
             let stats = simulate(
                 Box::new(ReuseInterval::new()),
                 &trace.specs,
@@ -574,8 +575,8 @@ mod tests {
                 warmup,
             );
             assert!(
-                (stats.hit_rate() - probe).abs() < 0.0015,
-                "{pct}%: {} vs probe {probe}",
+                (stats.hit_rate() - want).abs() < 0.0015,
+                "{pct}%: {} vs {want}",
                 stats.hit_rate()
             );
         }
