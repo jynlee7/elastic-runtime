@@ -254,7 +254,7 @@ fn update(
 fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
     let path = enclosing_app(exe)?;
     let bundle = BundleInfo::read(&path).ok()?;
-    if exe != bundle.executable || bundle.background_only {
+    if bundle.background_only || !runs_main_executable(exe, &path, &bundle.executable) {
         return None;
     }
     let name = bundle
@@ -268,6 +268,38 @@ fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
         path,
         category: bundle.category,
     })
+}
+
+/// Whether a process at `exe` is what launching the bundle at `bundle` runs.
+///
+/// The kernel reports the file it executed, which is not always `main` as spelled in
+/// `Info.plist`. If `main` is a symlink, it reports the target. `CFBundleExecutable` may differ
+/// in case from the file on case-insensitive APFS. Both are the same file, so compare inodes.
+///
+/// If `main` is a `#!` script, the process is the interpreter until the script execs the real
+/// binary, which can be any file in the bundle. Accept any executable in `Contents/` outside a
+/// nested `.app`. A script launcher that starts two of them reports two launches.
+fn runs_main_executable(exe: &Path, bundle: &Path, main: &Path) -> bool {
+    use std::{fs, io::Read, os::unix::fs::MetadataExt};
+    let inode = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let main_inode = inode(main);
+    if main_inode.is_some() && inode(exe) == main_inode {
+        return true;
+    }
+    let mut magic = [0u8; 2];
+    let is_script = fs::File::open(main).and_then(|mut f| f.read_exact(&mut magic));
+    if is_script.is_err() || &magic != b"#!" {
+        return false;
+    }
+    let (Ok(exe), Ok(bundle)) = (fs::canonicalize(exe), fs::canonicalize(bundle)) else {
+        return false;
+    };
+    exe.strip_prefix(bundle.join("Contents"))
+        .is_ok_and(|inner| {
+            !inner
+                .ancestors()
+                .any(|p| p.extension().is_some_and(|e| e == "app"))
+        })
 }
 
 #[cfg(test)]
@@ -397,6 +429,8 @@ mod tests {
             .unwrap();
         let runner = bundle.join("Contents/MacOS/Runner");
         let named_like_bundle = bundle.join("Contents/MacOS/Game");
+        std::fs::write(&runner, "binary").unwrap();
+        std::fs::write(&named_like_bundle, "binary").unwrap();
         let mut scans = Scans::new();
         let named = scans.at(0, &[(8, Some(named_like_bundle.to_str().unwrap()))]);
         let main = scans.at(100, &[(9, Some(runner.to_str().unwrap()))]);
