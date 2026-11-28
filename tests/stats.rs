@@ -63,15 +63,22 @@ const LABELS: [&str; 7] = [
 /// this lock so they never overlap (issue #10).
 static MEMORY_CHURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Another process allocating or freeing hundreds of MiB can swing a counter past both reads
-/// within one attempt, so a mismatch is retried. A reader that is actually wrong fails every time.
-/// On failure every counter is printed, so a CI failure shows whether the gap matches the
-/// speculative count (a different `vm_stat` definition) or churn.
+/// The kernel rate-limits `host_statistics64` for non-platform callers: each global 1-second
+/// window serves 2 to 10 live reads, and later reads get the last cached snapshot (xnu
+/// `rate_limit_host_statistics`). `vm_stat` is a platform binary and always reads live. So under
+/// churn our reads can lag `vm_stat` by up to a second, and other tests here, or any process
+/// polling the same counters, can spend the window's live reads. A mismatch is retried after
+/// waiting out the window, so the retry's reads are live. A reader that is actually wrong fails
+/// every time. On failure every counter is printed; `ours N..N` with equal ends points to a cached
+/// read.
 #[test]
 fn page_counts_match_vm_stat() {
     let _serial = MEMORY_CHURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut last = String::new();
-    for _ in 0..5 {
+    for attempt in 0..5 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
         let before = counters(&SystemMemory::read().unwrap());
         let report = vm_stat();
         let after = counters(&SystemMemory::read().unwrap());
