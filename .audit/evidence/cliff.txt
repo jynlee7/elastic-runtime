@@ -1,0 +1,41 @@
+   Compiling elastic v0.1.0 (/Users/leej741/projects/elastic-runtime/.claude/worktrees/stage4-design)
+    Finished `release` profile [optimized] target(s) in 0.77s
+     Running tests/stage4_prefetch.rs (target/release/deps/stage4_prefetch-70338f9ae8c12b77)
+
+running 1 test
+largest MB [255.26272, 175.046656, 10.338304, 10.338304, 10.338304, 10.338304, 10.338304, 10.338304]
+budget 270.0 MB: reuse 1005.2 belady 1001.3 MB/sweep
+budget 271.0 MB: reuse 1002.2 belady 998.3 MB/sweep
+budget 272.0 MB: reuse 963.1 belady 959.2 MB/sweep
+budget 273.0 MB: reuse 1001.8 belady 997.9 MB/sweep
+budget 274.0 MB: reuse 1000.2 belady 996.2 MB/sweep
+budget 275.0 MB: reuse 1000.2 belady 996.2 MB/sweep
+budget 276.0 MB: reuse 918.5 belady 913.7 MB/sweep
+budget 277.0 MB: reuse 918.1 belady 913.3 MB/sweep
+budget 278.0 MB: reuse 915.7 belady 910.9 MB/sweep
+budget 279.0 MB: reuse 917.4 belady 912.7 MB/sweep
+budget 280.0 MB: reuse 953.4 belady 949.6 MB/sweep
+budget 281.0 MB: reuse 951.6 belady 947.8 MB/sweep
+budget 282.0 MB: reuse 951.2 belady 947.3 MB/sweep
+budget 283.0 MB: reuse 950.6 belady 946.8 MB/sweep
+budget 284.0 MB: reuse 971.5 belady 971.5 MB/sweep
+budget 285.0 MB: reuse 971.4 belady 971.4 MB/sweep
+budget 286.0 MB: reuse 921.8 belady 920.7 MB/sweep
+budget 287.0 MB: reuse 921.5 belady 920.5 MB/sweep
+budget 288.0 MB: reuse 943.4 belady 939.5 MB/sweep
+budget 289.0 MB: reuse 943.4 belady 939.5 MB/sweep
+budget 290.0 MB: reuse 944.6 belady 940.7 MB/sweep
+budget 291.0 MB: reuse 868.9 belady 866.9 MB/sweep
+budget 292.0 MB: reuse 868.6 belady 866.6 MB/sweep
+budget 293.0 MB: reuse 867.7 belady 865.7 MB/sweep
+budget 294.0 MB: reuse 867.4 belady 865.5 MB/sweep
+budget 295.0 MB: reuse 917.9 belady 916.9 MB/sweep
+budget 296.0 MB: reuse 917.3 belady 916.3 MB/sweep
+budget 297.0 MB: reuse 908.0 belady 903.2 MB/sweep
+budget 298.0 MB: reuse 906.4 belady 905.4 MB/sweep
+budget 299.0 MB: reuse 906.1 belady 905.1 MB/sweep
+budget 300.0 MB: reuse 905.8 belady 904.8 MB/sweep
+test cliff ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 24.69s
+

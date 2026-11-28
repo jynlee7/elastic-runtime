@@ -1,0 +1,6 @@
+1 base at5s=0.02 at35s=0.09 steady30s=.07
+1 new at5s=0.11 at35s=0.19 steady30s=.08
+2 base at5s=0.02 at35s=0.09 steady30s=.07
+2 new at5s=0.12 at35s=0.2 steady30s=.08
+3 base at5s=0.02 at35s=0.1 steady30s=.08
+3 new at5s=0.11 at35s=0.19 steady30s=.08

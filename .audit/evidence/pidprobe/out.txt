@@ -1,0 +1,11 @@
+# excerpt of a 5 ms pid/path probe (lines 260-269 of 281); other processes on the machine omitted
+0.090 pid 21272 /usr/bin/open
+0.134 pid 21273 /usr/libexec/xpcproxy
+0.174 pid 21273 /System/Applications/Chess.app/Contents/MacOS/Chess
+0.181 pid 21274 /bin/sleep
+1.245 pid 21275 /System/Applications/Chess.app/Contents/Resources/sjeng.ChessEngine
+3.189 pid 21276 /usr/bin/osascript
+3.283 pid 21277 /bin/sleep
+3.284 pid 21273 
+3.304 pid 21275 
+3.476 pid 21278 /usr/libexec/xpcproxy
