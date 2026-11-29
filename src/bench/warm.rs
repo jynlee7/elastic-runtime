@@ -429,7 +429,8 @@ impl TrialSpec {
         let hog_footprint = hog
             .map(|pid| process_footprint(pid.cast_signed()))
             .transpose()?;
-        let map = FileMap::map(file, len)?;
+        // SAFETY: the file is the bench's own temp file, which nothing writes after it is built.
+        let map = unsafe { FileMap::map(file, len) }?;
         let mut buf = vec![0u8; CHUNK];
         let window = std::time::Instant::now();
         let (warm_ns, warmed) = timed(|| match self.warm {
@@ -492,7 +493,9 @@ impl TrialSpec {
 /// Pages of the file's first `len` bytes that `mincore` reports resident, through a fresh
 /// mapping so it works after the trial's own mapping is gone.
 fn resident(file: &File, len: usize) -> io::Result<u64> {
-    let map = FileMap::map(file, len)?;
+    // SAFETY: the only callers pass the bench's own temp file, which nothing writes after it is
+    // built.
+    let map = unsafe { FileMap::map(file, len) }?;
     let pages = map.resident_pages()? as u64;
     map.unmap()?;
     Ok(pages)

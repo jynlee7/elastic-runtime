@@ -21,6 +21,25 @@ fn config(file: &TempFile, budget: u64, evict: Evict, warm: Warm) -> Config {
     }
 }
 
+fn run_hot(
+    config: &Config,
+    passes: usize,
+    steal_every: u64,
+    on_pass: impl FnMut(usize, &HotPass),
+) -> io::Result<HotReport> {
+    // SAFETY: the model is the test's own temp file, which nothing writes after it is built.
+    unsafe { super::run_hot(config, passes, steal_every, on_pass) }
+}
+
+fn run_resize(
+    config: &Config,
+    cycle: Cycle,
+    on_step: impl FnMut(&Step),
+) -> io::Result<ResizeReport> {
+    // SAFETY: as in `run_hot`.
+    unsafe { super::run_resize(config, cycle, on_step) }
+}
+
 fn passes(report: &[Criterion], check: Check) -> bool {
     report.iter().find(|c| c.check == check).unwrap().pass
 }

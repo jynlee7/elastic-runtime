@@ -388,7 +388,8 @@ impl Loader {
         // Read-ahead would cache about 4 MiB past each read, pages the ledger does not charge.
         sys::set_readahead(&file, false)?;
         let len = usize::try_from(index.file_len().0).map_err(io::Error::other)?;
-        let map = FileMap::map(&file, len)?;
+        // SAFETY: the caller keeps the file unchanged while the loader, and so the map, lives.
+        let map = unsafe { FileMap::map(&file, len) }?;
         map.invalidate(0..len)?;
         let specs: Vec<TensorSpec> = index
             .iter()

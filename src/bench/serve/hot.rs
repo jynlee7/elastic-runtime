@@ -139,7 +139,10 @@ struct Model {
     file: Bytes,
 }
 
-fn prepare(config: &Config) -> io::Result<Model> {
+/// # Safety
+///
+/// As for [`run_hot`], until `prepare` returns.
+unsafe fn prepare(config: &Config) -> io::Result<Model> {
     if config.evict == Evict::None {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -149,7 +152,8 @@ fn prepare(config: &Config) -> io::Result<Model> {
     let index = crate::gguf::parse(&File::open(&config.model)?).map_err(io::Error::other)?;
     let tensors: Vec<(TensorId, TensorInfo)> =
         index.iter().map(|(id, t)| (id, t.clone())).collect();
-    let (_, expected) = reference(&config.model, &tensors)?;
+    // SAFETY: the caller keeps the model file unchanged.
+    let (_, expected) = unsafe { reference(&config.model, &tensors) }?;
     Ok(Model {
         tensors,
         expected,
@@ -157,7 +161,10 @@ fn prepare(config: &Config) -> io::Result<Model> {
     })
 }
 
-fn open(config: &Config, budget: Bytes) -> io::Result<Loader> {
+/// # Safety
+///
+/// As for [`run_hot`], while the loader lives.
+unsafe fn open(config: &Config, budget: Bytes) -> io::Result<Loader> {
     let paths = Paths {
         evict: match config.evict {
             Evict::Dontneed => loader::Evict::DontNeed,
@@ -172,7 +179,7 @@ fn open(config: &Config, budget: Bytes) -> io::Result<Loader> {
             Order::ReadFirst => loader::Order::ReadFirst,
         },
     };
-    // SAFETY: the bench only reads the model file, an immutable input it does not write.
+    // SAFETY: the caller keeps the model file unchanged while the loader lives.
     unsafe { Loader::open_with(&config.model, Budget(budget), Box::new(Lru::new()), paths) }
         .map_err(load_err)
 }
@@ -382,7 +389,12 @@ fn steal(
 }
 
 /// Item 3: one client, `passes` passes, stealing pages before every pass after the second.
-pub fn run_hot(
+///
+/// # Safety
+///
+/// `config.model` must not be truncated or rewritten until the bench returns, `on_pass`
+/// included. The bench reads it through shared mappings, as [`Loader::open`] does.
+pub unsafe fn run_hot(
     config: &Config,
     passes: usize,
     steal_every: u64,
@@ -394,9 +406,12 @@ pub fn run_hot(
             "the hot pattern needs at least 2 passes: one cold, one to hit",
         ));
     }
-    let model = prepare(config)?;
-    let loader = open(config, config.budget)?;
-    let thief = FileMap::map(&File::open(&config.model)?, model.file.0 as usize)?;
+    // SAFETY: this function's caller keeps the model file unchanged, here and below.
+    let model = unsafe { prepare(config) }?;
+    // SAFETY: as above.
+    let loader = unsafe { open(config, config.budget) }?;
+    // SAFETY: as above.
+    let thief = unsafe { FileMap::map(&File::open(&config.model)?, model.file.0 as usize) }?;
     let set = hot_set(&model.tensors, loader.usage().budget);
     // Only hot pages are reread, so only they are stolen and counted.
     let hot: Vec<_> = set.iter().map(|&i| model.tensors[i].clone()).collect();
@@ -668,7 +683,11 @@ fn client(
 }
 
 /// Item 4: two clients while the budget cycles between `config.budget` and `cycle.floor`.
-pub fn run_resize(
+///
+/// # Safety
+///
+/// As for [`run_hot`], with `on_step` in place of `on_pass`.
+pub unsafe fn run_resize(
     config: &Config,
     cycle: Cycle,
     mut on_step: impl FnMut(&Step),
@@ -680,8 +699,10 @@ pub fn run_resize(
         ));
     }
     let before = SystemMemory::read()?;
-    let model = prepare(config)?;
-    let loader = open(config, config.budget)?;
+    // SAFETY: this function's caller keeps the model file unchanged, here and below.
+    let model = unsafe { prepare(config) }?;
+    // SAFETY: as above.
+    let loader = unsafe { open(config, config.budget) }?;
     loader.record(TraceSink::new());
     let gate = RwLock::new(());
     let stop = AtomicBool::new(false);

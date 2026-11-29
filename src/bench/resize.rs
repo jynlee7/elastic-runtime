@@ -207,7 +207,13 @@ impl Drop for Synthetic {
 /// Runs `config.pairs` control and main runs, alternated and starting with a control. A void run
 /// is repeated once. The session stops early once more than [`MAX_VOID_RUNS`] runs are void,
 /// since it has then failed whatever the rest would measure.
-pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> {
+///
+/// # Safety
+///
+/// The model (`config.model`, or the synthetic one written in `config.dir`) must not be truncated
+/// or rewritten until `run` returns, `on_run` included. The bench reads it through a shared
+/// mapping, as [`crate::loader::Loader::open`] does.
+pub unsafe fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> {
     let (model, _synthetic) = match &config.model {
         Some(path) => (path.clone(), None),
         None => {
@@ -222,10 +228,9 @@ pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> 
     let file = File::open(&model)?;
     let index = gguf::parse(&file).map_err(io::Error::other)?;
     let file_len = index.file_len();
-    let map = FileMap::map(
-        &file,
-        usize::try_from(file_len.0).map_err(io::Error::other)?,
-    )?;
+    let len = usize::try_from(file_len.0).map_err(io::Error::other)?;
+    // SAFETY: this function's caller keeps the model file unchanged.
+    let map = unsafe { FileMap::map(&file, len) }?;
     quit_running_chess()?;
 
     let mut runs: Vec<Run> = Vec::new();
@@ -1208,7 +1213,8 @@ mod tests {
             exe: PathBuf::new(),
             dir,
         };
-        assert!(super::run(&config, |_| {}).is_err());
+        // SAFETY: the run fails before it maps anything, since the synthetic path already exists.
+        assert!(unsafe { super::run(&config, |_| {}) }.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"mine");
         fs::remove_file(&path).unwrap();
     }

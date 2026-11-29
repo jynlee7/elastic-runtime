@@ -217,7 +217,12 @@ pub struct Report {
 }
 
 /// Runs `config.pairs` control and shrink runs, alternated. A void run is repeated once.
-pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> {
+///
+/// # Safety
+///
+/// `config.model` must not be truncated or rewritten until `run` returns, `on_run` included. The
+/// bench reads it through a shared mapping, as [`Loader::open`] does.
+pub unsafe fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> {
     let index = gguf::parse(&File::open(&config.model)?).map_err(io::Error::other)?;
     let mut hot: Vec<(TensorId, u64, u64)> = index
         .iter()
@@ -240,7 +245,8 @@ pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> 
                 if !runs.is_empty() {
                     thread::sleep(BETWEEN_RUNS);
                 }
-                let run = run_one(config, floor, &hot, arm, attempt)?;
+                // SAFETY: this function's caller keeps the model file unchanged.
+                let run = unsafe { run_one(config, floor, &hot, arm, attempt) }?;
                 on_run(&run);
                 let void = run.void.is_some();
                 runs.push(run);
@@ -301,14 +307,17 @@ struct HoldCounters {
     first_error: Mutex<Option<String>>,
 }
 
-fn run_one(
+/// # Safety
+///
+/// As for [`run`].
+unsafe fn run_one(
     config: &Config,
     floor: Bytes,
     hot: &[(TensorId, u64)],
     arm: Arm,
     attempt: u8,
 ) -> io::Result<Run> {
-    // SAFETY: the bench only reads the model file, an immutable input it does not write.
+    // SAFETY: the caller keeps the model file unchanged while the loader lives.
     let loader =
         unsafe { Loader::open(&config.model, Budget(config.budget), Box::new(Lru::new())) }
             .map_err(load_err)?;
