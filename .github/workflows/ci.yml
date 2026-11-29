@@ -3,10 +3,19 @@ name: ci
 on:
   push:
     branches: [main]
+  # CI runs once per PR, when it leaves draft. Pushes to a draft, and PRs into
+  # a PR's branch (CI-fix PRs), use no Actions minutes; check locally instead.
   pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -23,6 +32,7 @@ jobs:
 
 
   menubar:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
