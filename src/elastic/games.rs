@@ -212,7 +212,14 @@ mod tests {
             assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
         let bad = set_aside(&path).unwrap();
-        assert_eq!(fs::read_to_string(bad).unwrap(), "");
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "");
+        assert!(load(&path).unwrap().is_empty());
+
+        fs::write(&path, "second").unwrap();
+        let second = set_aside(&path).unwrap();
+        assert_ne!(second, bad);
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "second");
         assert!(load(&path).unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
