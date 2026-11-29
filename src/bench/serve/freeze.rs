@@ -210,7 +210,9 @@ mod tests {
     #[test]
     fn a_frozen_thread_makes_no_progress_and_resumes_after() {
         let file = crate::bench::serve::tests::model();
-        let loader = Loader::open(file.path(), Budget(BUDGET), Box::new(Lru::new())).unwrap();
+        // SAFETY: the temp file is this test's own, and nothing writes it after it is built.
+        let loader =
+            unsafe { Loader::open(file.path(), Budget(BUDGET), Box::new(Lru::new())) }.unwrap();
         let count = AtomicU64::new(0);
         with_worker(
             |stop| {
@@ -246,8 +248,10 @@ mod tests {
             order,
             ..Paths::default()
         };
+        // SAFETY: the temp file is this test's own, and nothing writes it after it is built.
         let loader =
-            Loader::open_with(file.path(), Budget(BUDGET), Box::new(Lru::new()), paths).unwrap();
+            unsafe { Loader::open_with(file.path(), Budget(BUDGET), Box::new(Lru::new()), paths) }
+                .unwrap();
         let ids: Vec<_> = loader.index().iter().map(|(id, _)| id).take(6).collect();
         with_worker(
             |stop| {

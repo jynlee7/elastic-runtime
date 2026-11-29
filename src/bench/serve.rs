@@ -467,12 +467,15 @@ pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result
         ..Paths::default()
     };
     let footprint_before = self_footprint()?;
-    let loader = Loader::open_with(
-        &config.model,
-        Budget(loader_budget),
-        Box::new(Lru::new()),
-        paths,
-    )
+    // SAFETY: the bench only reads the model file, an immutable input it does not write.
+    let loader = unsafe {
+        Loader::open_with(
+            &config.model,
+            Budget(loader_budget),
+            Box::new(Lru::new()),
+            paths,
+        )
+    }
     .map_err(load_err)?;
     let resident_after_open = loader.resident_bytes()?;
     let mut sampler = Sampler {

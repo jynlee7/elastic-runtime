@@ -68,7 +68,9 @@ fn serves_the_real_model_twice_through_a_384_mib_budget() {
         })
         .collect();
     drop((buf, reference_file));
-    let loader = Loader::open(&path, Budget(Bytes(BUDGET)), Box::new(Lru::new())).unwrap();
+    // SAFETY: the test only reads the model file, and nothing else writes it while the test runs.
+    let loader =
+        unsafe { Loader::open(&path, Budget(Bytes(BUDGET)), Box::new(Lru::new())) }.unwrap();
     let cold = loader.resident_bytes().unwrap().0;
     assert!(
         cold <= SLACK,

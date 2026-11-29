@@ -308,8 +308,10 @@ fn run_one(
     arm: Arm,
     attempt: u8,
 ) -> io::Result<Run> {
-    let loader = Loader::open(&config.model, Budget(config.budget), Box::new(Lru::new()))
-        .map_err(load_err)?;
+    // SAFETY: the bench only reads the model file, an immutable input it does not write.
+    let loader =
+        unsafe { Loader::open(&config.model, Budget(config.budget), Box::new(Lru::new())) }
+            .map_err(load_err)?;
     loader.record(TraceSink::new());
     let start = Instant::now();
     let counters = HoldCounters::default();

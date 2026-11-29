@@ -293,7 +293,9 @@ impl Deref for Anon {
 ///
 /// The file must not be truncated or rewritten while it is mapped: reads past a truncation fault
 /// (SIGBUS), and rewritten bytes would change under a live `&[u8]`. Model files are immutable
-/// inputs, and every loader that maps one relies on the same contract.
+/// inputs, and every loader that maps one relies on the same contract. Outside the crate the only
+/// way to a `FileMap` is the unsafe `Loader::open`, whose callers state that the file stays
+/// unchanged.
 pub struct FileMap(Mapping);
 
 // SAFETY: the mapping is read-only. Every method takes `&self` and either reads mapped memory or
@@ -315,7 +317,7 @@ impl FileMap {
             self.0.len
         );
         // SAFETY: the range is inside a live PROT_READ mapping that outlives `&self`, and the
-        // file is not modified while mapped (see the type's contract).
+        // file is not modified while mapped (see the type's contract and `Loader::open`'s).
         unsafe {
             std::slice::from_raw_parts(
                 self.0.addr.as_ptr().cast::<u8>().add(range.start),

@@ -172,7 +172,9 @@ fn open(config: &Config, budget: Bytes) -> io::Result<Loader> {
             Order::ReadFirst => loader::Order::ReadFirst,
         },
     };
-    Loader::open_with(&config.model, Budget(budget), Box::new(Lru::new()), paths).map_err(load_err)
+    // SAFETY: the bench only reads the model file, an immutable input it does not write.
+    unsafe { Loader::open_with(&config.model, Budget(budget), Box::new(Lru::new()), paths) }
+        .map_err(load_err)
 }
 
 fn count_events(trace: &TraceSink) -> (u64, u64) {
