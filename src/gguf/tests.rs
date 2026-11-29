@@ -190,9 +190,9 @@ fn overlap_is_an_error() {
 #[test]
 fn touching_spans_and_empty_tensors_are_fine() {
     let bytes = GgufBuilder::new()
-        .tensor("a", GgmlType::F32, &[8])
-        .tensor_at("b", GgmlType::F32, &[8], 32)
-        .tensor_at("empty", GgmlType::F32, &[0], 16)
+        .tensor("a", GgmlType::F32, &[16])
+        .tensor_at("b", GgmlType::F32, &[8], 64)
+        .tensor_at("empty", GgmlType::F32, &[0], 32)
         .build();
     assert_eq!(parse_bytes(&bytes).unwrap().len(), 3);
 }
@@ -278,6 +278,31 @@ fn zero_alignment_is_an_error() {
         parse_bytes(&bytes),
         Err(GgufError::BadMetadata(_))
     ));
+}
+
+#[test]
+fn alignment_must_be_a_power_of_two() {
+    for alignment in [3, 24] {
+        let bytes = sample().alignment(alignment).build();
+        assert!(
+            matches!(parse_bytes(&bytes), Err(GgufError::BadMetadata(_))),
+            "alignment {alignment} parsed"
+        );
+    }
+    let idx = parse_bytes(&sample().alignment(1).build()).unwrap();
+    assert_eq!(idx.alignment(), 1);
+}
+
+#[test]
+fn misaligned_tensor_offset_is_an_error() {
+    let bytes = GgufBuilder::new()
+        .tensor("a", GgmlType::F32, &[4])
+        .tensor_at("b", GgmlType::F32, &[4], 17)
+        .build();
+    match parse_bytes(&bytes) {
+        Err(GgufError::BadTensor { tensor, .. }) => assert_eq!(tensor, "b"),
+        other => panic!("expected a misaligned tensor error, got {other:?}"),
+    }
 }
 
 #[test]
