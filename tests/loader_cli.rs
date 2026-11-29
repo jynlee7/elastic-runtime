@@ -61,5 +61,6 @@ fn load_reports_a_tensor_over_the_budget() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("TooLarge"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("over the 1048576 byte budget"), "{stderr}");
 }

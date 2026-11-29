@@ -1,5 +1,7 @@
 mod cli;
 
+use std::process::ExitCode;
+
 use clap::Parser;
 
 #[derive(Parser)]
@@ -9,6 +11,12 @@ struct Elastic {
     command: cli::Command,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    Elastic::parse().command.run()
+fn main() -> ExitCode {
+    match Elastic::parse().command.run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("elastic: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
