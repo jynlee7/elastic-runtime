@@ -254,7 +254,7 @@ fn update(
 fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
     let path = enclosing_app(exe)?;
     let bundle = BundleInfo::read(&path).ok()?;
-    if exe != bundle.executable || bundle.background_only {
+    if bundle.background_only || !runs_main_executable(exe, &path, &bundle.executable) {
         return None;
     }
     let name = bundle
@@ -268,6 +268,38 @@ fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
         path,
         category: bundle.category,
     })
+}
+
+/// Whether a process at `exe` is what launching the bundle at `bundle` runs.
+///
+/// The kernel reports the file it executed, which is not always `main` as spelled in
+/// `Info.plist`. If `main` is a symlink, it reports the target. `CFBundleExecutable` may differ
+/// in case from the file on case-insensitive APFS. Both are the same file, so compare inodes.
+///
+/// If `main` is a `#!` script, the process is the interpreter until the script execs the real
+/// binary, which can be any file in the bundle. Accept any executable in `Contents/` outside a
+/// nested `.app`. A script launcher that starts two of them reports two launches.
+fn runs_main_executable(exe: &Path, bundle: &Path, main: &Path) -> bool {
+    use std::{fs, io::Read, os::unix::fs::MetadataExt};
+    let inode = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let main_inode = inode(main);
+    if main_inode.is_some() && inode(exe) == main_inode {
+        return true;
+    }
+    let mut magic = [0u8; 2];
+    let is_script = fs::File::open(main).and_then(|mut f| f.read_exact(&mut magic));
+    if is_script.is_err() || &magic != b"#!" {
+        return false;
+    }
+    let (Ok(exe), Ok(bundle)) = (fs::canonicalize(exe), fs::canonicalize(bundle)) else {
+        return false;
+    };
+    exe.strip_prefix(bundle.join("Contents"))
+        .is_ok_and(|inner| {
+            !inner
+                .ancestors()
+                .any(|p| p.extension().is_some_and(|e| e == "app"))
+        })
 }
 
 #[cfg(test)]
@@ -397,12 +429,77 @@ mod tests {
             .unwrap();
         let runner = bundle.join("Contents/MacOS/Runner");
         let named_like_bundle = bundle.join("Contents/MacOS/Game");
+        std::fs::write(&runner, "binary").unwrap();
+        std::fs::write(&named_like_bundle, "binary").unwrap();
         let mut scans = Scans::new();
         let named = scans.at(0, &[(8, Some(named_like_bundle.to_str().unwrap()))]);
         let main = scans.at(100, &[(9, Some(runner.to_str().unwrap()))]);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(named, []);
         assert_eq!(main, vec![(9, "test.game".to_owned())]);
+    }
+
+    /// `Game.app` in a fresh temp dir, its main executable named `main` in `Info.plist`.
+    /// Remove `.parent()` when done.
+    fn game_bundle(test: &str, main: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("elastic-{test}-{}", std::process::id()));
+        let bundle = root.join("Game.app");
+        std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        std::fs::create_dir_all(bundle.join("Contents/Resources")).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), "test.game".into());
+        info.insert("CFBundleExecutable".into(), main.into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(bundle.join("Contents/Info.plist"))
+            .unwrap();
+        bundle
+    }
+
+    fn launches(exe: &Path) -> Vec<(libc::pid_t, String)> {
+        Scans::new().at(0, &[(9, Some(exe.to_str().unwrap()))])
+    }
+
+    #[test]
+    fn symlinked_main_executable_matches_its_target() {
+        let bundle = game_bundle("symlink", "Game");
+        let real = bundle.join("Contents/Resources/real");
+        std::fs::write(&real, "binary").unwrap();
+        std::os::unix::fs::symlink("../Resources/real", bundle.join("Contents/MacOS/Game"))
+            .unwrap();
+        let found = launches(&real);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        assert_eq!(found, vec![(9, "test.game".to_owned())]);
+    }
+
+    #[test]
+    fn main_executable_differing_in_case_matches() {
+        let bundle = game_bundle("case", "game");
+        let on_disk = bundle.join("Contents/MacOS/Game");
+        std::fs::write(&on_disk, "binary").unwrap();
+        let case_insensitive = bundle.join("Contents/MacOS/game").exists();
+        let found = launches(&on_disk);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        if case_insensitive {
+            assert_eq!(found, vec![(9, "test.game".to_owned())]);
+        } else {
+            assert_eq!(found, []);
+        }
+    }
+
+    #[test]
+    fn binary_execed_by_a_script_main_executable_matches() {
+        let bundle = game_bundle("script", "Game");
+        std::fs::write(bundle.join("Contents/MacOS/Game"), "#!/bin/sh\nexec ...\n").unwrap();
+        let real = bundle.join("Contents/Resources/real");
+        std::fs::write(&real, "binary").unwrap();
+        let nested = bundle.join("Contents/Helpers/H.app/Contents/MacOS/H");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, "binary").unwrap();
+        let found = launches(&bundle.join("Contents/MacOS/../Resources/real"));
+        let helper = launches(&nested);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        assert_eq!(found, vec![(9, "test.game".to_owned())]);
+        assert_eq!(helper, []);
     }
 
     #[test]
