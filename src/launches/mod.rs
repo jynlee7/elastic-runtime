@@ -20,8 +20,9 @@
 //! A bundle's main executable is reported only once LaunchServices has registered its pid as a
 //! regular app (`NSRunningApplication(processIdentifier:)`, a plain query with none of the
 //! notification's threading contract). `python3` re-execs into `Python.app`'s main executable
-//! and never registers, so a script is not an app launch. Registration can lag the exec, so an
-//! unregistered pid is rechecked on each scan within the same 2 s window.
+//! and never registers, so a script is not an app launch. Registration can lag the exec by
+//! seconds for an app exec'd directly (not through `open` or the Dock), so an unregistered pid
+//! is rechecked on every scan until it registers or exits.
 //!
 //! # What counts as a game
 //!

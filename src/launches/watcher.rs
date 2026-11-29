@@ -176,8 +176,9 @@ enum Role {
     /// Not the main executable of a foreground app's bundle.
     Other,
     /// A bundle's main executable that LaunchServices has not registered as a regular app. Not
-    /// reported. Rechecked each scan within [`EXEC_WINDOW`], since an app registers when it checks
-    /// in; a command-line tool such as `python3` re-execing into `Python.app` never does.
+    /// reported. Rechecked on every scan for as long as it runs, since an app registers when it
+    /// checks in, which took 3.9 s for a cold Blender exec'd directly; a command-line tool such as
+    /// `python3` re-execing into `Python.app` never does.
     Unregistered(App),
     /// A foreground app, reported when it launches and quits.
     App(App),
@@ -207,8 +208,9 @@ fn running(seen: &Procs) -> Vec<App> {
 /// Quits of pids that left the list come first, then each pid in order: the quit of an app it
 /// stopped being, then the launch of the app it became. `read` is called only for pids first
 /// seen within [`EXEC_WINDOW`]; `resolve` for each new or changed path. A resolved app is a
-/// launch once `registered` says LaunchServices knows its pid, checked on each scan within the
-/// window until it does.
+/// launch once `registered` says LaunchServices knows its pid, checked on each scan until it
+/// does, with no time limit. Beyond new or changed paths, `registered` is called only for those
+/// held-back pids, so a scan costs one lookup (about 2 µs) per held-back pid still running.
 ///
 /// Comparing paths, not just pids, matters because launchd starts an app as `xpcproxy` and
 /// then execs the app's executable in the same pid about 40 ms later. A scan that lands in
@@ -237,8 +239,11 @@ fn update(
         .map(|(_, app)| AppEvent::Quit { at, app })
         .collect();
     for pid in pids {
-        let first_seen = match seen.get(&pid) {
-            Some(proc) if now - proc.first_seen >= EXEC_WINDOW => continue,
+        let first_seen = match seen.get_mut(&pid) {
+            Some(proc) if now - proc.first_seen >= EXEC_WINDOW => {
+                events.extend(promote(proc, pid, &mut registered, at));
+                continue;
+            }
             Some(proc) => proc.first_seen,
             None => now,
         };
@@ -246,16 +251,7 @@ fn update(
         if let Some(proc) = seen.get_mut(&pid)
             && proc.exe == exe
         {
-            if let Role::Unregistered(app) = &proc.role
-                && registered(pid)
-            {
-                let app = app.clone();
-                events.push(AppEvent::Launch {
-                    at,
-                    app: app.clone(),
-                });
-                proc.role = Role::App(app);
-            }
+            events.extend(promote(proc, pid, &mut registered, at));
             continue;
         }
         if let Some(Proc {
@@ -286,6 +282,24 @@ fn update(
         );
     }
     events
+}
+
+/// The launch of the app `proc` holds back, if LaunchServices has now registered `pid`.
+fn promote(
+    proc: &mut Proc,
+    pid: libc::pid_t,
+    registered: impl FnOnce(libc::pid_t) -> bool,
+    at: SystemTime,
+) -> Option<AppEvent> {
+    let Role::Unregistered(app) = &proc.role else {
+        return None;
+    };
+    if !registered(pid) {
+        return None;
+    }
+    let app = app.clone();
+    proc.role = Role::App(app.clone());
+    Some(AppEvent::Launch { at, app })
 }
 
 /// The app `pid` is running at `exe`, if `exe` is the main executable of a foreground app.
@@ -578,17 +592,25 @@ mod tests {
         scans.unregistered = vec![7];
         assert_eq!(scans.events(0, &[(7, Some(CHESS))]), []);
         assert_eq!(scans.events(1900, &[(7, Some(CHESS))]), []);
-        assert_eq!(scans.events(2000, &[]), []);
+        assert_eq!(scans.events(600_000, &[(7, Some(CHESS))]), []);
+        assert_eq!(scans.running(), []);
+        assert_eq!(scans.events(600_100, &[]), []);
     }
 
     #[test]
-    fn pid_registered_after_the_exec_window_is_not_reported() {
+    fn pid_registered_long_after_the_exec_window_is_reported_without_rereading_its_path() {
         let mut scans = Scans::new();
         scans.unregistered = vec![7];
         scans.events(0, &[(7, Some(CHESS))]);
-        scans.unregistered.clear();
         assert_eq!(scans.events(2000, &[(7, Some(CHESS))]), []);
-        assert_eq!(scans.running(), []);
+        let reads = scans.reads;
+        scans.unregistered.clear();
+        assert_eq!(scans.at(60_000, &[(7, Some(CHESS))]), chess(7));
+        assert_eq!(scans.reads, reads);
+        assert_eq!(scans.running(), chess(7));
+        assert_eq!(scans.at(60_100, &[(7, Some(CHESS))]), []);
+        let quit = scans.events(60_200, &[]);
+        assert_eq!(quit, [("quit", 7, "com.apple.Chess".to_owned())]);
     }
 
     #[test]
