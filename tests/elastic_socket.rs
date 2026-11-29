@@ -7,7 +7,10 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     os::{
         fd::FromRawFd,
-        unix::{fs::FileTypeExt, net::UnixStream},
+        unix::{
+            fs::{FileTypeExt, PermissionsExt},
+            net::UnixStream,
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -559,9 +562,14 @@ fn a_corrupt_games_file_is_set_aside_and_the_runtime_starts_empty() {
 fn a_games_file_that_cannot_be_set_aside_stops_startup_and_stays_intact() {
     let (model, dir) = (model(), Dir::new());
     fs::write(dir.join("games.json"), "{ not json").unwrap();
-    fs::create_dir(dir.join("games.json.bad")).unwrap();
+    // A directory that takes no new names, so the file cannot be linked aside. The script exists
+    // first, so rewriting it needs no new name either.
+    fs::write(dir.join("script"), "").unwrap();
+    let mode = |mode| fs::set_permissions(&dir.0, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o555);
     let mut runtime = Runtime::spawn(&model, &dir, &dir.join("s.sock"), "");
     wait_for("the exit", || runtime.0.try_wait().unwrap().is_some());
+    mode(0o755);
     assert_eq!(runtime.0.try_wait().unwrap().unwrap().code(), Some(1));
     assert_eq!(
         fs::read_to_string(dir.join("games.json")).unwrap(),

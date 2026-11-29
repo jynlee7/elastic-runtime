@@ -97,13 +97,27 @@ pub fn load(path: &Path) -> io::Result<Marked> {
         .collect())
 }
 
-/// Moves a file that [`load`] rejected to `<path>.bad`, so the next save does not destroy it.
+/// Moves a file that [`load`] rejected to the first free name of `<path>.bad`, `<path>.bad.1`,
+/// and so on, so the next save does not destroy it. It links the new name before it removes
+/// `path`, and a link never replaces a name that is taken, so an earlier set-aside file survives.
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
-    let mut bad = path.as_os_str().to_owned();
-    bad.push(".bad");
-    let bad = PathBuf::from(bad);
-    fs::rename(path, &bad)?;
-    Ok(bad)
+    for n in 0u32.. {
+        let mut bad = path.as_os_str().to_owned();
+        bad.push(".bad");
+        if n > 0 {
+            bad.push(format!(".{n}"));
+        }
+        let bad = PathBuf::from(bad);
+        match fs::hard_link(path, &bad) {
+            Ok(()) => {
+                fs::remove_file(path)?;
+                return Ok(bad);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("no free name to set the file aside"))
 }
 
 /// Writes the set to a temp file in the same directory, syncs it, and renames it over `path`, so
