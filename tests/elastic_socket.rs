@@ -560,19 +560,21 @@ fn a_corrupt_games_file_is_set_aside_and_the_runtime_starts_empty() {
 
 #[test]
 fn a_games_file_that_cannot_be_set_aside_stops_startup_and_stays_intact() {
-    let (model, dir) = (model(), Dir::new());
-    fs::write(dir.join("games.json"), "{ not json").unwrap();
-    // A directory that takes no new names, so the file cannot be linked aside. The script exists
-    // first, so rewriting it needs no new name either.
-    fs::write(dir.join("script"), "").unwrap();
-    let mode = |mode| fs::set_permissions(&dir.0, PermissionsExt::from_mode(mode)).unwrap();
+    let (model, games, run) = (model(), Dir::new(), Dir::new());
+    fs::write(games.join("games.json"), "{ not json").unwrap();
+    // A directory that takes no new names, so the file cannot be moved aside. The script exists
+    // first, so rewriting it needs no new name either. The socket and events live elsewhere, so
+    // only the games file can stop startup.
+    fs::write(games.join("script"), "").unwrap();
+    let mode = |mode| fs::set_permissions(&games.0, PermissionsExt::from_mode(mode)).unwrap();
     mode(0o555);
-    let mut runtime = Runtime::spawn(&model, &dir, &dir.join("s.sock"), "");
-    wait_for("the exit", || runtime.0.try_wait().unwrap().is_some());
+    let runtime = spawn_on(&model, &games, &run.join("s.sock"), &run.join("events"));
+    let stderr = failure_of(runtime);
     mode(0o755);
-    assert_eq!(runtime.0.try_wait().unwrap().unwrap().code(), Some(1));
-    assert_eq!(
-        fs::read_to_string(dir.join("games.json")).unwrap(),
-        "{ not json"
+    let file = games.join("games.json");
+    assert!(
+        stderr.contains(&format!("cannot use {}", file.display())),
+        "{stderr}"
     );
+    assert_eq!(fs::read_to_string(file).unwrap(), "{ not json");
 }

@@ -5,8 +5,10 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::CString,
     fmt, fs,
     io::{self, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -98,9 +100,11 @@ pub fn load(path: &Path) -> io::Result<Marked> {
 }
 
 /// Moves a file that [`load`] rejected to the first free name of `<path>.bad`, `<path>.bad.1`,
-/// and so on, so the next save does not destroy it. It links the new name before it removes
-/// `path`, and a link never replaces a name that is taken, so an earlier set-aside file survives.
+/// and so on, so the next save does not destroy it. The move is one `renamex_np` with
+/// `RENAME_EXCL`: it never replaces a name that is taken, so an earlier set-aside file survives,
+/// and a save that lands after it makes a new `path` the move does not touch.
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let from = CString::new(path.as_os_str().as_bytes())?;
     for n in 0u32.. {
         let mut bad = path.as_os_str().to_owned();
         bad.push(".bad");
@@ -108,13 +112,14 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
             bad.push(format!(".{n}"));
         }
         let bad = PathBuf::from(bad);
-        match fs::hard_link(path, &bad) {
-            Ok(()) => {
-                fs::remove_file(path)?;
-                return Ok(bad);
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+        let to = CString::new(bad.as_os_str().as_bytes())?;
+        // SAFETY: both arguments are NUL-terminated strings that outlive the call.
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            return Ok(bad);
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            return Err(e);
         }
     }
     Err(io::Error::other("no free name to set the file aside"))
