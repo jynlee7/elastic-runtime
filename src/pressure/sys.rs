@@ -61,7 +61,8 @@ pub struct Source(DispatchSource);
 unsafe impl Send for Source {}
 
 impl Source {
-    /// Calls `handler` with the raw event mask on a dispatch queue for each pressure transition.
+    /// Calls `handler` with the event mask on a dispatch queue after pressure transitions. The mask
+    /// ORs every transition since the last call, so it holds several bits when they coalesce.
     pub fn new(handler: impl FnMut(usize) + Send + 'static) -> io::Result<Self> {
         let context = Box::into_raw(Box::new(Context {
             handler: Box::new(handler),
