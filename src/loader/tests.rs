@@ -634,6 +634,24 @@ fn open_reports_a_missing_file_and_a_bad_header() {
     assert!(matches!(open(junk.path()), Err(LoadError::Format(_))));
 }
 
+#[test]
+fn audit_reports_a_truncated_file() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let id = fx.small()[0];
+    drop(loader.get(id).unwrap());
+    assert!(loader.audit().is_ok());
+    // Nothing reads through the mapping after this: a read past the new end would raise SIGBUS.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(fx.file.path())
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    let err = loader.audit().unwrap_err();
+    assert!(err.to_string().contains("changed since open"), "{err}");
+}
+
 /// Starts `workers` threads that each make `gets` random gets among `ids`, comparing every byte.
 /// A small budget or a shrink can leave pinned tensors no room, so a get may be refused with
 /// `Pinned`; it must never return wrong bytes.
