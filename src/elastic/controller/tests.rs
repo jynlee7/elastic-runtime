@@ -240,6 +240,53 @@ fn a_game_outranks_pressure_and_pressure_holds_after_the_game() {
 }
 
 #[test]
+fn pressure_that_ends_under_a_game_still_waits_out_the_pressure_grace() {
+    let mut s = Script::new();
+    s.step(0, Input::Pressure(PressureLevel::Critical));
+    s.step(1, apps(vec![app(1, "Chess", true)]));
+    s.step(2, Input::Pressure(PressureLevel::Normal));
+    // The game grace would end at 13, the pressure grace at 62.
+    let step = s.step(3, apps(vec![]));
+    assert_eq!(step.wake_at, Some(s.at(62)));
+    assert_eq!(s.step(13, Input::Tick).resize, None);
+
+    let step = s.step(62, Input::Tick);
+    assert_eq!(
+        step.resize,
+        resize(FULL, Cause::PressureEased, s.at(62) + DEADLINE)
+    );
+}
+
+#[test]
+fn a_short_game_during_the_pressure_grace_does_not_cut_it() {
+    let mut s = Script::new();
+    s.step(0, Input::Pressure(PressureLevel::Critical));
+    s.step(0, Input::Pressure(PressureLevel::Normal));
+    s.step(1, apps(vec![app(1, "Chess", true)]));
+    let step = s.step(2, apps(vec![]));
+    assert_eq!(step.wake_at, Some(s.at(60)));
+    assert_eq!(s.step(12, Input::Tick).resize, None);
+
+    let step = s.step(60, Input::Tick);
+    assert_eq!(
+        step.resize,
+        resize(FULL, Cause::PressureEased, s.at(60) + DEADLINE)
+    );
+}
+
+#[test]
+fn a_pause_forgets_the_pressure_grace() {
+    let mut s = Script::new();
+    s.step(0, Input::Pressure(PressureLevel::Critical));
+    s.step(1, Input::Pressure(PressureLevel::Normal));
+    s.step(2, Input::Pause(true));
+    s.step(3, Input::Pause(false));
+    s.step(4, apps(vec![app(1, "Chess", true)]));
+    let step = s.step(5, apps(vec![]));
+    assert_eq!(step.wake_at, Some(s.at(15)));
+}
+
+#[test]
 fn pause_while_shrunk_grows_and_ignores_games_until_resumed() {
     let mut s = Script::new();
     s.step(0, apps(vec![app(1, "Chess", true)]));
