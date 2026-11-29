@@ -476,9 +476,14 @@ mod tests {
         let bundle = game_bundle("case", "game");
         let on_disk = bundle.join("Contents/MacOS/Game");
         std::fs::write(&on_disk, "binary").unwrap();
+        let case_insensitive = bundle.join("Contents/MacOS/game").exists();
         let found = launches(&on_disk);
         std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
-        assert_eq!(found, vec![(9, "test.game".to_owned())]);
+        if case_insensitive {
+            assert_eq!(found, vec![(9, "test.game".to_owned())]);
+        } else {
+            assert_eq!(found, []);
+        }
     }
 
     #[test]
