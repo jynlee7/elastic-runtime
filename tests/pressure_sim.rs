@@ -29,6 +29,9 @@ const MONITOR_WARN_WITHIN: Duration = Duration::from_secs(1);
 /// falls before it notifies.
 const NORMAL_WITHIN: Duration = Duration::from_secs(10);
 
+/// XNU notifies only tasks with at least this footprint (`vm_pressure_task_footprint_min`).
+const NOTIFY_FLOOR: u64 = 10 << 20;
+
 /// The tests share one kernel pressure level, so they take turns.
 static SIM: Mutex<()> = Mutex::new(());
 
@@ -47,6 +50,16 @@ fn simulate_warn() -> Child {
         .stdout(Stdio::null())
         .spawn()
         .unwrap()
+}
+
+/// Kills the child when dropped, so a failed assertion does not leave it running.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 fn wait_for(sub: &Subscription, want: PressureLevel, within: Duration) -> Option<Duration> {
@@ -100,12 +113,14 @@ fn bare_monitor_prints_the_rise_and_the_fall() {
         return;
     }
     let _turn = SIM.lock().unwrap_or_else(|e| e.into_inner());
-    let mut monitor = Command::new(env!("CARGO_BIN_EXE_elastic"))
-        .arg("monitor")
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = monitor.stdout.take().unwrap();
+    let mut monitor = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_elastic"))
+            .arg("monitor")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = monitor.0.stdout.take().unwrap();
     let (tx, levels) = mpsc::channel();
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
@@ -123,7 +138,11 @@ fn bare_monitor_prints_the_rise_and_the_fall() {
         Some(PressureLevel::Normal),
         "runner is already under pressure"
     );
-    let footprint = stats::process_footprint(monitor.id() as i32).unwrap().0;
+    let footprint = stats::process_footprint(monitor.0.id() as i32).unwrap().0;
+    assert!(
+        footprint < NOTIFY_FLOOR,
+        "monitor footprint {footprint} B reaches the notification floor, so dispatch events alone could pass"
+    );
 
     let start = Instant::now();
     let mut sim = simulate_warn();
@@ -132,8 +151,7 @@ fn bare_monitor_prints_the_rise_and_the_fall() {
     let normal = next(NORMAL_WITHIN);
     let normal_after = start.elapsed();
     let status = sim.wait().unwrap();
-    monitor.kill().unwrap();
-    monitor.wait().unwrap();
+    drop(monitor);
     eprintln!(
         "monitor ({footprint} B): {warn:?} after {warn_after:?}, then {normal:?} after {normal_after:?}"
     );
