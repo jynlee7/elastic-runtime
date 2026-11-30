@@ -1,10 +1,11 @@
 name: ci
 
+# CI runs once per PR, as its last step: when it leaves draft, after local checks
+# and an independent verdict. The PR must contain current main, so the squash
+# merge lands exactly the tree this run tested and main needs no run of its own.
+# Pushes to a draft, and PRs into a PR's branch (CI-fix PRs), use no minutes.
 on:
-  push:
-    branches: [main]
-  # CI runs once per PR, when it leaves draft. Pushes to a draft, and PRs into
-  # a PR's branch (CI-fix PRs), use no Actions minutes; check locally instead.
+  workflow_dispatch:
   pull_request:
     branches: [main]
     types: [opened, reopened, synchronize, ready_for_review]
@@ -15,7 +16,7 @@ concurrency:
 
 jobs:
   check:
-    if: github.event_name == 'push' || !github.event.pull_request.draft
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -32,7 +33,7 @@ jobs:
 
 
   menubar:
-    if: github.event_name == 'push' || !github.event.pull_request.draft
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
