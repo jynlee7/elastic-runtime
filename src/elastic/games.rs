@@ -5,8 +5,10 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::CString,
     fmt, fs,
     io::{self, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -97,13 +99,30 @@ pub fn load(path: &Path) -> io::Result<Marked> {
         .collect())
 }
 
-/// Moves a file that [`load`] rejected to `<path>.bad`, so the next save does not destroy it.
+/// Moves a file that [`load`] rejected to the first free name of `<path>.bad`, `<path>.bad.1`,
+/// and so on, so the next save does not destroy it. The move is one `renamex_np` with
+/// `RENAME_EXCL`: it never replaces a name that is taken, so an earlier set-aside file survives,
+/// and a save that lands after it makes a new `path` the move does not touch.
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
-    let mut bad = path.as_os_str().to_owned();
-    bad.push(".bad");
-    let bad = PathBuf::from(bad);
-    fs::rename(path, &bad)?;
-    Ok(bad)
+    let from = CString::new(path.as_os_str().as_bytes())?;
+    for n in 0u32.. {
+        let mut bad = path.as_os_str().to_owned();
+        bad.push(".bad");
+        if n > 0 {
+            bad.push(format!(".{n}"));
+        }
+        let bad = PathBuf::from(bad);
+        let to = CString::new(bad.as_os_str().as_bytes())?;
+        // SAFETY: both arguments are NUL-terminated strings that outlive the call.
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            return Ok(bad);
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            return Err(e);
+        }
+    }
+    Err(io::Error::other("no free name to set the file aside"))
 }
 
 /// Writes the set to a temp file in the same directory, syncs it, and renames it over `path`, so
@@ -212,7 +231,14 @@ mod tests {
             assert_eq!(load(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
         let bad = set_aside(&path).unwrap();
-        assert_eq!(fs::read_to_string(bad).unwrap(), "");
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "");
+        assert!(load(&path).unwrap().is_empty());
+
+        fs::write(&path, "second").unwrap();
+        let second = set_aside(&path).unwrap();
+        assert_ne!(second, bad);
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "second");
         assert!(load(&path).unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
