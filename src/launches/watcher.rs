@@ -373,6 +373,8 @@ mod tests {
         reads: usize,
         /// Pids LaunchServices has not registered. Every other pid is registered.
         unregistered: Vec<libc::pid_t>,
+        /// `(pid, parent pid)` pairs. A pid not listed has no readable parent.
+        parents: Vec<(libc::pid_t, libc::pid_t)>,
     }
 
     impl Scans {
@@ -382,6 +384,7 @@ mod tests {
                 start: Instant::now(),
                 reads: 0,
                 unregistered: Vec::new(),
+                parents: Vec::new(),
             }
         }
 
@@ -562,6 +565,54 @@ mod tests {
         std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
         assert_eq!(found, vec![(9, "test.game".to_owned())]);
         assert_eq!(helper, []);
+    }
+
+    /// `Game.app` whose `#!` main executable runs `Contents/Resources/game`, which ships a
+    /// `crash_handler` next to it. Returns the bundle, the game and the helper.
+    fn script_bundle_with_helper(test: &str) -> (PathBuf, String, String) {
+        let bundle = game_bundle(test, "Game");
+        std::fs::write(bundle.join("Contents/MacOS/Game"), "#!/bin/sh\nexec ...\n").unwrap();
+        let game = bundle.join("Contents/Resources/game");
+        let helper = bundle.join("Contents/Resources/crash_handler");
+        std::fs::write(&game, "binary").unwrap();
+        std::fs::write(&helper, "binary").unwrap();
+        let path = |p: PathBuf| p.to_str().unwrap().to_owned();
+        (bundle, path(game), path(helper))
+    }
+
+    #[test]
+    fn helper_spawned_by_a_script_launched_game_is_not_a_second_launch() {
+        let (bundle, game, helper) = script_bundle_with_helper("script-helper");
+        let (game, helper) = ((9, Some(game.as_str())), (10, Some(helper.as_str())));
+        let mut scans = Scans::new();
+        scans.parents = vec![(9, 1), (10, 9)];
+        let events = [
+            scans.events(0, &[(1, Some("/sbin/launchd")), game]),
+            scans.events(100, &[(1, Some("/sbin/launchd")), game, helper]),
+            scans.events(200, &[(1, Some("/sbin/launchd")), game]),
+            scans.events(300, &[(1, Some("/sbin/launchd"))]),
+        ];
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        let id = || "test.game".to_owned();
+        assert_eq!(
+            events,
+            [
+                vec![("launch", 9, id())],
+                vec![],
+                vec![],
+                vec![("quit", 9, id())]
+            ]
+        );
+    }
+
+    #[test]
+    fn binary_run_by_a_script_main_executable_without_exec_matches() {
+        let (bundle, game, _) = script_bundle_with_helper("script-no-exec");
+        let mut scans = Scans::new();
+        scans.parents = vec![(8, 1), (9, 8)];
+        let found = scans.at(0, &[(8, Some("/bin/sh")), (9, Some(game.as_str()))]);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        assert_eq!(found, vec![(9, "test.game".to_owned())]);
     }
 
     #[test]
