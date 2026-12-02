@@ -24,6 +24,27 @@ macro_rules! subcommands {
     };
 }
 
+/// Open the model at `path` under `budget`, with an error that names the path.
+fn open_model(
+    path: &std::path::Path,
+    budget: elastic::stats::Bytes,
+) -> Result<elastic::loader::Loader, String> {
+    use elastic::{
+        gguf::GgufError,
+        loader::{Budget, LoadError, Loader, policy::Lru},
+    };
+    Loader::open(path, Budget(budget), Box::new(Lru::new())).map_err(|err| {
+        let path = path.display();
+        match err {
+            // After the path, an io error reads best without the "io error" prefix.
+            LoadError::Io(err) | LoadError::Format(GgufError::Io(err)) => {
+                format!("open {path}: {err}")
+            }
+            err => format!("open {path}: {err}"),
+        }
+    })
+}
+
 subcommands! {
     Bench => bench,
     Load => load,

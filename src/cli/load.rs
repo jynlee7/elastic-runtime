@@ -5,10 +5,7 @@ use std::{
     time::Instant,
 };
 
-use elastic::{
-    loader::{Budget, Loader, policy::Lru},
-    stats::Bytes,
-};
+use elastic::stats::Bytes;
 use serde::Serialize;
 
 /// Stream every tensor of a GGUF file once through a memory budget and print usage as JSON.
@@ -40,7 +37,7 @@ struct Report {
 
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let budget = Bytes(args.budget << 20);
-    let loader = Loader::open(&args.path, Budget(budget), Box::new(Lru::new()))?;
+    let loader = super::open_model(&args.path, budget)?;
     let start = Instant::now();
     let (mut bytes_read, mut max_charged) = (0, 0);
     for (id, info) in loader.index().iter() {

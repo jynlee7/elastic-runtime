@@ -64,3 +64,45 @@ fn load_reports_a_tensor_over_the_budget() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("over the 1048576 byte budget"), "{stderr}");
 }
+
+/// `elastic <args>` exits 1 with one line on stderr that names `path`.
+fn fails_naming(args: &[&str], path: &str) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_elastic"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+    assert!(stderr.contains(path), "{stderr:?}");
+    stderr
+}
+
+#[test]
+fn load_and_run_name_a_missing_model() {
+    let path = "/nonexistent/model.gguf";
+    for args in [
+        &["load", path, "--budget", "1"][..],
+        &["run", "--model", path, "--budget", "1"],
+    ] {
+        let stderr = fails_naming(args, path);
+        assert!(stderr.contains("No such file or directory"), "{stderr:?}");
+    }
+}
+
+#[test]
+fn load_and_run_name_a_directory_and_a_file_that_is_not_gguf() {
+    let dir = std::env::temp_dir();
+    let dir = dir.to_str().unwrap();
+    let file = TempFile::with_bytes(b"hello, not a model").unwrap();
+    let file = file.path().to_str().unwrap();
+    for (path, want) in [(dir, "Is a directory"), (file, "not a GGUF file")] {
+        for args in [
+            &["load", path, "--budget", "1"][..],
+            &["run", "--model", path, "--budget", "1"],
+        ] {
+            let stderr = fails_naming(args, path);
+            assert!(stderr.contains(want), "{stderr:?}");
+        }
+    }
+}
