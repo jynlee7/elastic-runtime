@@ -110,7 +110,7 @@ pub fn watch(
         sys::list_pids()?,
         Instant::now(),
         read_path,
-        |pid, exe| app(pid, exe, &rules),
+        |pid, exe| app(pid, exe, &rules, || read_path(sys::parent_pid(pid)?)),
         sys::is_registered_app,
         at,
     );
@@ -135,7 +135,7 @@ pub fn watch(
                         pids,
                         Instant::now(),
                         read_path,
-                        |pid, exe| app(pid, exe, &rules),
+                        |pid, exe| app(pid, exe, &rules, || read_path(sys::parent_pid(pid)?)),
                         sys::is_registered_app,
                         at,
                     );
@@ -303,14 +303,20 @@ fn promote(
 }
 
 /// The app `pid` is running at `exe`, if `exe` is the main executable of a foreground app.
+/// `parent` reads the executable of `pid`'s parent; see [`runs_main_executable`].
 ///
 /// Every other executable in the bundle is skipped, so one launch is one event: nested helper
 /// apps (`Game.app/Contents/Frameworks/Helper.app/...`) and siblings of the main executable
 /// in `Contents/MacOS`, such as a launcher's crash handler.
-fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
+fn app(
+    pid: libc::pid_t,
+    exe: &Path,
+    rules: &GameRules,
+    parent: impl FnOnce() -> Option<PathBuf>,
+) -> Option<App> {
     let path = enclosing_app(exe)?;
     let bundle = BundleInfo::read(&path).ok()?;
-    if bundle.background_only || !runs_main_executable(exe, &path, &bundle.executable) {
+    if bundle.background_only || !runs_main_executable(exe, &path, &bundle.executable, parent) {
         return None;
     }
     let name = bundle
@@ -334,8 +340,16 @@ fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
 ///
 /// If `main` is a `#!` script, the process is the interpreter until the script execs the real
 /// binary, which can be any file in the bundle. Accept any executable in `Contents/` outside a
-/// nested `.app`. A script launcher that starts two of them reports two launches.
-fn runs_main_executable(exe: &Path, bundle: &Path, main: &Path) -> bool {
+/// nested `.app`, unless its parent (read by `parent`) also runs from `Contents/`: that is a
+/// helper the game spawned, such as a `crash_handler` next to it. The game's own parent is
+/// launchd when the script execs it, or the interpreter when it does not. A script launcher
+/// that starts two binaries reports two launches.
+fn runs_main_executable(
+    exe: &Path,
+    bundle: &Path,
+    main: &Path,
+    parent: impl FnOnce() -> Option<PathBuf>,
+) -> bool {
     use std::{fs, io::Read, os::unix::fs::MetadataExt};
     let inode = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
     let main_inode = inode(main);
@@ -350,12 +364,16 @@ fn runs_main_executable(exe: &Path, bundle: &Path, main: &Path) -> bool {
     let (Ok(exe), Ok(bundle)) = (fs::canonicalize(exe), fs::canonicalize(bundle)) else {
         return false;
     };
-    exe.strip_prefix(bundle.join("Contents"))
-        .is_ok_and(|inner| {
-            !inner
-                .ancestors()
-                .any(|p| p.extension().is_some_and(|e| e == "app"))
-        })
+    let contents = bundle.join("Contents");
+    let in_bundle = exe.strip_prefix(&contents).is_ok_and(|inner| {
+        !inner
+            .ancestors()
+            .any(|p| p.extension().is_some_and(|e| e == "app"))
+    });
+    in_bundle
+        && !parent()
+            .and_then(|p| fs::canonicalize(p).ok())
+            .is_some_and(|p| p.starts_with(&contents))
 }
 
 #[cfg(test)]
@@ -403,7 +421,15 @@ mod tests {
                 Some(PathBuf::from(exe))
             };
             let rules = GameRules::default();
-            let resolve = |pid, exe: &Path| app(pid, exe, &rules);
+            let parents = &self.parents;
+            let resolve = |pid, exe: &Path| {
+                let parent = || {
+                    let &(_, ppid) = parents.iter().find(|&&(p, _)| p == pid)?;
+                    let exe = procs.iter().find(|&&(p, _)| p == ppid)?.1?;
+                    Some(PathBuf::from(exe))
+                };
+                app(pid, exe, &rules, parent)
+            };
             let unregistered = &self.unregistered;
             let registered = |pid| !unregistered.contains(&pid);
             let at = SystemTime::now();
@@ -743,16 +769,16 @@ mod tests {
     #[test]
     fn extra_bundle_ids_make_a_game() {
         let exe = Path::new(CALCULATOR);
-        assert!(!app(1, exe, &GameRules::default()).unwrap().is_game);
+        assert!(!app(1, exe, &GameRules::default(), || None).unwrap().is_game);
         let rules = GameRules {
             extra: vec!["com.apple.calculator".into()],
         };
-        assert!(app(1, exe, &rules).unwrap().is_game);
+        assert!(app(1, exe, &rules, || None).unwrap().is_game);
     }
 
     #[test]
     fn events_serialize_with_a_tag_and_flat_app_fields() {
-        let app = app(7, Path::new(CHESS), &GameRules::default()).unwrap();
+        let app = app(7, Path::new(CHESS), &GameRules::default(), || None).unwrap();
         let event = AppEvent::Quit {
             at: UNIX_EPOCH + Duration::from_millis(1500),
             app,

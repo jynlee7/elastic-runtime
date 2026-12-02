@@ -50,6 +50,24 @@ pub fn pid_path(pid: libc::pid_t) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(buf)))
 }
 
+/// The parent pid of `pid`; `None` if it already exited.
+pub fn parent_pid(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::uninit();
+    let size = size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    // SAFETY: `info` is writable for the size passed, and is read only if all of it was written.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    // SAFETY: the call filled the whole struct.
+    (written == size).then(|| unsafe { info.assume_init() }.pbsi_ppid as libc::pid_t)
+}
+
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> *const c_void;
