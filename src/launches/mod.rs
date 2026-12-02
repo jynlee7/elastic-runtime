@@ -17,6 +17,13 @@
 //! cost 0.1 s more, re-reading every baseline pid. Reading every pid's path on every scan cost
 //! about 5% (see `watcher::update`).
 //!
+//! A bundle's main executable is reported only once LaunchServices has registered its pid as a
+//! regular app (`NSRunningApplication(processIdentifier:)`, a plain query with none of the
+//! notification's threading contract). `python3` re-execs into `Python.app`'s main executable
+//! and never registers, so a script is not an app launch. Registration can lag the exec by
+//! seconds for an app exec'd directly (not through `open` or the Dock), so an unregistered pid
+//! is rechecked on every scan until it registers or exits.
+//!
 //! # What counts as a game
 //!
 //! The bundle's `LSApplicationCategoryType`. Many Steam and Windows-port games declare none,
