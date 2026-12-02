@@ -267,3 +267,52 @@ fn a_change_that_does_not_resize_is_published_within_100_ms() {
         }
     });
 }
+
+#[test]
+fn a_failed_games_save_is_published_until_a_save_succeeds() {
+    let model = model();
+    let loader = open(&model, FULL);
+    let events = TempFile::with_bytes(b"").unwrap();
+    let mut log = EventLog::create(Some(events.path()), model.path()).unwrap();
+    // A file where the games file's directory should be fails the save, even for root.
+    let blocker = TempFile::with_bytes(b"").unwrap();
+    let options = Options {
+        games_file: Some(blocker.path().join("games.json")),
+        ..options(false)
+    };
+    let (warmer, counters) = (Warmer::default(), HoldCounters::default());
+    let (warm, _requests) = mpsc::channel();
+    let mut control = Control {
+        loader: &loader,
+        options: &options,
+        log: &mut log,
+        publisher: &Publisher::default(),
+        warmer: &warmer,
+        counters: &counters,
+        warm: Some(warm),
+        controller: Controller::new(options.config),
+        seq: 0,
+        last_resize: None,
+        state: None,
+        hold: HoldStats::default(),
+    };
+    let treat = |treat| {
+        Input::Treat(Treat {
+            bundle_id: "com.apple.TextEdit".to_owned().try_into().unwrap(),
+            treat,
+        })
+    };
+
+    control.step(Instant::now(), treat(true)).unwrap();
+    let failed = lines(events.path()).pop().unwrap();
+    assert_eq!(failed["candidates"][0]["marked"], true, "{failed}");
+    assert!(failed["games_file_error"].is_string(), "{failed}");
+
+    fs::remove_file(blocker.path()).unwrap();
+    fs::create_dir(blocker.path()).unwrap();
+    control.step(Instant::now(), treat(false)).unwrap();
+    let saved = lines(events.path()).pop().unwrap();
+    assert_eq!(saved["games_file_error"], Value::Null, "{saved}");
+    assert!(blocker.path().join("games.json").exists());
+    fs::remove_dir_all(blocker.path()).unwrap();
+}
