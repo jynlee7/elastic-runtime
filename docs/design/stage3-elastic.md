@@ -203,7 +203,7 @@ impl Controller {
 
 1. If the controller is paused, the target is `full`.
 2. If a game is running or pressure is critical, the target is `floor`, and `clear_since` is cleared. The cause names the first game in `running`, or `Pressure`.
-3. If neither holds and the target is `floor`, then on the first such step the controller sets `clear_since` to `now`, with `grace` after a game or `pressure_grace` after pressure. While `now < clear_since + grace`, the target stays `floor` and `wake_at` is the end of the grace period. After the grace period, the target is `full`, with cause `GamesQuit` or `PressureEased`.
+3. If neither holds and the target is `floor`, then on the first such step the controller sets `clear_since` to `now`, with `grace` after a game or `pressure_grace` after pressure. While `now < clear_since + grace`, the target stays `floor` and `wake_at` is the end of the grace period. After the grace period, the target is `full`, with cause `GamesQuit` or `PressureEased`. A game outranks pressure, so critical pressure can end while a game runs. Its `pressure_grace` still counts from when it ended: the grace period ends at the later of the two deadlines, and the cause follows the later one.
 
 The rules cover these cases:
 

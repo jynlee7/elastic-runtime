@@ -106,6 +106,9 @@ pub struct Controller {
     /// The running apps that count as games: declared by their bundle, or marked.
     games: Vec<App>,
     pressure: PressureLevel,
+    /// When the grace for the last critical pressure ends. A game outranks pressure, so the phase
+    /// alone would forget this deadline. Set only while the budget is at the floor.
+    pressure_until: Option<Instant>,
     phase: Phase,
 }
 
@@ -123,6 +126,7 @@ impl Controller {
             marked,
             games: Vec::new(),
             pressure: PressureLevel::Normal,
+            pressure_until: None,
             phase: Phase::Full,
         }
     }
@@ -149,7 +153,12 @@ impl Controller {
                 }
                 self.update_games();
             }
-            Input::Pressure(level) => self.pressure = level,
+            Input::Pressure(level) => {
+                if self.pressure == PressureLevel::Critical && level != PressureLevel::Critical {
+                    self.pressure_until = Some(now + self.cfg.pressure_grace);
+                }
+                self.pressure = level;
+            }
             Input::Tick => {}
             Input::Pause(true) => self.phase = Phase::Paused,
             Input::Pause(false) => {
@@ -160,6 +169,9 @@ impl Controller {
             }
         }
         self.phase = self.settle(now);
+        if matches!(self.phase, Phase::Full | Phase::Paused) {
+            self.pressure_until = None;
+        }
 
         let after = self.budget();
         let resize = (after != before).then(|| Target {
@@ -266,11 +278,18 @@ impl Controller {
         if self.phase == Phase::Paused {
             return Phase::Paused;
         }
-        match (self.reason(), &self.phase) {
-            (Some(reason), _) => Phase::Held(reason),
-            (None, Phase::Held(after)) => self.easing(after.clone(), now + self.grace(after), now),
-            (None, Phase::Easing { after, until }) => self.easing(after.clone(), *until, now),
-            (None, _) => Phase::Full,
+        let (after, until) = match (self.reason(), &self.phase) {
+            (Some(reason), _) => return Phase::Held(reason),
+            (None, Phase::Held(after)) => (after.clone(), now + self.grace(after)),
+            (None, Phase::Easing { after, until }) => (after.clone(), *until),
+            (None, _) => return Phase::Full,
+        };
+        // Pressure that ended under a game still owes its grace, so the later deadline wins.
+        match self.pressure_until {
+            Some(pressure_until) if pressure_until > until => {
+                self.easing(Reason::Pressure, pressure_until, now)
+            }
+            _ => self.easing(after, until, now),
         }
     }
 
