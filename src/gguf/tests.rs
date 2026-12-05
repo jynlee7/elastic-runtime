@@ -166,6 +166,41 @@ fn parses_gpt_oss_mxfp4_experts() {
 }
 
 #[test]
+fn parses_gguf_py_types_40_to_43() {
+    // Written by llama.cpp 9fa7a33's gguf-py (testdata/write_types_40_43.py). The expected
+    // (name, id, dims, offset, len) rows are what gguf-py's GGUFReader prints for the file.
+    let bytes = include_bytes!("testdata/types_40_43.gguf");
+    let idx = parse_bytes(bytes).unwrap();
+
+    let got: Vec<_> = idx
+        .iter()
+        .map(|(_, t)| {
+            (
+                t.name.as_str(),
+                t.dtype.id(),
+                t.dims.clone(),
+                t.offset,
+                t.len.0,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("nvfp4", 40, vec![64, 2], 256, 72),
+            ("q1_0", 41, vec![128, 1], 352, 18),
+            ("q2_0", 42, vec![128, 3], 384, 108),
+            ("f8_e4m3", 43, vec![5, 2], 512, 10),
+        ]
+    );
+    assert_eq!(idx.iter().map(|(_, t)| t.len.0).sum::<u64>(), 208);
+    for (i, (_, t)) in idx.iter().enumerate() {
+        let span = &bytes[t.offset as usize..(t.offset + t.len.0) as usize];
+        assert!(span.iter().all(|&b| b == i as u8 + 1), "{} bytes", t.name);
+    }
+}
+
+#[test]
 fn span_past_eof_is_an_error() {
     let mut bytes = GgufBuilder::new().tensor("w", GgmlType::F32, &[16]).build();
     bytes.truncate(bytes.len() - 1);

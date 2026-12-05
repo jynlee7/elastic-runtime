@@ -4,9 +4,12 @@
 ///
 /// Ids, block sizes and type sizes come from ggml's type traits table
 /// (`type_traits[]` in `ggml/src/ggml.c`, ids from `enum ggml_type` in `ggml/include/ggml.h`;
-/// `QK4_0`/`QK_K` and the `block_*` structs fix the sizes). Ids 4 and 5 (Q4_2, Q4_3),
-/// 31 to 33 (the Q4_0 repack variants) and 36 to 38 (the IQ4_NL repack variants) are removed or
-/// never stored in files, so they are unknown.
+/// `QK4_0`/`QK_K` and the `block_*` structs fix the sizes), checked against llama.cpp 9fa7a33.
+/// There, ids 40 to 43 are at `ggml/include/ggml.h:259-262` and their sizes at
+/// `ggml/src/ggml-common.h:180-185` (Q1_0), `187-192` (Q2_0), `221-227` (NVFP4) and
+/// `ggml/include/ggml.h:211` (F8_E4M3, one byte). The table covers every id below
+/// `GGML_TYPE_COUNT` (44) except 4 and 5 (Q4_2, Q4_3), 31 to 33 (the Q4_0 repack variants) and
+/// 36 to 38 (the IQ4_NL repack variants), which are removed or never stored in files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GgmlType {
     F32,
@@ -41,11 +44,15 @@ pub enum GgmlType {
     Tq1_0,
     Tq2_0,
     Mxfp4,
+    Nvfp4,
+    Q1_0,
+    Q2_0,
+    F8E4m3,
 }
 
 impl GgmlType {
     /// `(type, ggml id, elements per block, bytes per block)`.
-    const TABLE: [(GgmlType, u32, u64, u64); 32] = [
+    const TABLE: [(GgmlType, u32, u64, u64); 36] = [
         (GgmlType::F32, 0, 1, 4),
         (GgmlType::F16, 1, 1, 2),
         (GgmlType::Q4_0, 2, 32, 18),
@@ -78,6 +85,10 @@ impl GgmlType {
         (GgmlType::Tq1_0, 34, 256, 54),
         (GgmlType::Tq2_0, 35, 256, 66),
         (GgmlType::Mxfp4, 39, 32, 17),
+        (GgmlType::Nvfp4, 40, 64, 36),
+        (GgmlType::Q1_0, 41, 128, 18),
+        (GgmlType::Q2_0, 42, 64, 18),
+        (GgmlType::F8E4m3, 43, 1, 1),
     ];
 
     fn row(self) -> &'static (GgmlType, u32, u64, u64) {
@@ -137,6 +148,11 @@ mod tests {
         assert_eq!(GgmlType::from_id(34), Some(GgmlType::Tq1_0));
         assert_eq!(GgmlType::from_id(35), Some(GgmlType::Tq2_0));
         assert_eq!(GgmlType::from_id(39), Some(GgmlType::Mxfp4));
+        assert_eq!(GgmlType::from_id(40), Some(GgmlType::Nvfp4));
+        assert_eq!(GgmlType::from_id(41), Some(GgmlType::Q1_0));
+        assert_eq!(GgmlType::from_id(42), Some(GgmlType::Q2_0));
+        assert_eq!(GgmlType::from_id(43), Some(GgmlType::F8E4m3));
+        assert_eq!(GgmlType::from_id(44), None);
         assert_eq!(GgmlType::from_id(9999), None);
     }
 
@@ -149,6 +165,13 @@ mod tests {
         assert_eq!(GgmlType::Mxfp4.tensor_bytes(&[32]), Some(17));
         assert_eq!(GgmlType::Tq1_0.tensor_bytes(&[256]), Some(54));
         assert_eq!(GgmlType::Tq2_0.tensor_bytes(&[256]), Some(66));
+        // llama.cpp 9fa7a33: block_nvfp4 is 4 scales + 64/2, block_q1_0 a half + 128/8,
+        // block_q2_0 a half + 64/4, ggml_fp8_e4m3_t one byte.
+        assert_eq!(GgmlType::Nvfp4.tensor_bytes(&[64]), Some(4 + 32));
+        assert_eq!(GgmlType::Nvfp4.tensor_bytes(&[32]), None);
+        assert_eq!(GgmlType::Q1_0.tensor_bytes(&[128]), Some(2 + 16));
+        assert_eq!(GgmlType::Q2_0.tensor_bytes(&[64]), Some(2 + 16));
+        assert_eq!(GgmlType::F8E4m3.tensor_bytes(&[5, 2]), Some(10));
         assert_eq!(GgmlType::F32.tensor_bytes(&[u64::MAX, 2]), None);
         assert_eq!(GgmlType::F32.tensor_bytes(&[]), None);
     }
