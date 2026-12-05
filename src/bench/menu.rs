@@ -4,8 +4,9 @@
 //! Section 3 of `docs/design/stage5-menubar.md` defines each mark.
 //!
 //! Every time here is wall-clock unix seconds, the clock of the `--events` file and of the app's
-//! `ELASTIC_MENU_TRACE`. Launch and quit are stamped by the watcher (the `app` lines). Pause and
-//! resume are stamped by the bench just before it writes the request to its own connection.
+//! `ELASTIC_MENU_TRACE`. An action's time is when the change happened: Chess's process start for
+//! launch, its `NOTE_EXIT` for quit, and for pause and resume the bench's clock just before it
+//! writes the request to its own connection. The watcher's `app` line is kept as a diagnostic.
 //!
 //! With `delay` set, the app reads through a relay that holds each line for `delay`. That is the
 //! control: a client that is late must make the bench fail.
@@ -26,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     resize::{Chess, find_new_chess, poll, quit_running_chess, unix},
-    sys::{process_start, signal},
+    sys::{ExitWatch, process_start, signal},
 };
 use crate::gguf::testutil::model_like;
 use crate::launches::sys::list_pids;
@@ -41,6 +42,8 @@ const SETTLE: Duration = Duration::from_millis(1500);
 const STEP_LIMIT: Duration = Duration::from_secs(8);
 const START_LIMIT: Duration = Duration::from_secs(10);
 const STOP_LIMIT: Duration = Duration::from_secs(10);
+/// `Chess::quit` waits 5 s for the request, then kills Chess and waits up to 10 s for it to go.
+const EXIT_LIMIT: Duration = Duration::from_secs(15);
 const BETWEEN_RUNS: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(5);
 
@@ -73,13 +76,18 @@ const ACTIONS: [Action; 4] = [Action::Launch, Action::Pause, Action::Resume, Act
 #[derive(Clone, Debug, Serialize)]
 pub struct Mark {
     pub action: Action,
+    /// When the change happened: Chess's process start for launch, its `NOTE_EXIT` (`t_exit`) for
+    /// quit, the request write for pause and resume.
     pub at: f64,
+    /// When the runtime learned of it: the watcher's `app` line for launch and quit, `at` for
+    /// pause and resume.
+    pub seen_at: f64,
     /// The first state line that shows the action, and when the control thread built it.
     pub seq: Option<u64>,
     pub line_at: Option<f64>,
     /// When the app applied a line with that `seq` or a later one.
     pub shown_at: Option<f64>,
-    /// `shown_at - at`, the number the bar judges.
+    /// `shown_at - at`, the number the bar judges. It includes the watcher's delay.
     pub lag: Option<f64>,
     /// Per field: the first line after the action whose value differs from the last line before
     /// it, and the lag until the app showed it. `None` when no line changed that field.
@@ -90,8 +98,6 @@ pub struct Mark {
 pub struct Run {
     pub void: Option<String>,
     pub marks: Vec<Mark>,
-    /// Chess's process start to the app showing the launch, which includes the watcher.
-    pub launch_from_start: Option<f64>,
     pub state_lines: usize,
     pub trace_lines: usize,
     /// Over every line the app applied in the run, the time from the control thread building it
@@ -133,7 +139,6 @@ pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> 
             Err(e) => Run {
                 void: Some(e.to_string()),
                 marks: Vec::new(),
-                launch_from_start: None,
                 state_lines: 0,
                 trace_lines: 0,
                 apply_lag_max: None,
@@ -144,6 +149,19 @@ pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> 
         on_run(&run);
         runs.push(run);
     }
+    let (worst, pass) = judge(&runs, config.runs);
+    Ok(Report {
+        delay_ms: config.delay.as_millis() as u64,
+        model_mib: config.size.0 / MIB,
+        runs,
+        worst,
+        pass,
+    })
+}
+
+/// The worst lag per action, and whether all `expected` runs are non-void with every worst lag
+/// within the bar.
+fn judge(runs: &[Run], expected: usize) -> (Vec<(Action, Option<f64>)>, bool) {
     let worst: Vec<_> = ACTIONS
         .iter()
         .map(|&a| {
@@ -154,16 +172,10 @@ pub fn run(config: &Config, mut on_run: impl FnMut(&Run)) -> io::Result<Report> 
             (a, worst)
         })
         .collect();
-    let pass = runs.len() == config.runs
+    let pass = runs.len() == expected
         && runs.iter().all(|r| r.void.is_none())
         && worst.iter().all(|(_, w)| w.is_some_and(|w| w <= LIMIT));
-    Ok(Report {
-        delay_ms: config.delay.as_millis() as u64,
-        model_mib: config.size.0 / MIB,
-        runs,
-        worst,
-        pass,
-    })
+    (worst, pass)
 }
 
 struct Remove(PathBuf);
@@ -411,32 +423,46 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
             .map(|a| a.at)
     })?
     .ok_or_else(|| io::Error::other("no launch line in --events"))?;
-    marks.push(mark(Action::Launch, t_launch, &events, &trace, |s| {
-        s.games.iter().any(|g| g == "Chess") && s.cause() == Some("game")
-    })?);
+    marks.push(mark(
+        Action::Launch,
+        t_start,
+        t_launch,
+        &events,
+        &trace,
+        |s| s.games.iter().any(|g| g == "Chess") && s.cause() == Some("game"),
+    )?);
     thread::sleep(SETTLE);
 
     for (action, paused) in [(Action::Pause, true), (Action::Resume, false)] {
         let request = format!("{{\"pause\":{paused}}}\n");
         let t = unix(SystemTime::now());
         client.write_all(request.as_bytes())?;
-        marks.push(mark(action, t, &events, &trace, |s| s.paused == paused)?);
+        marks.push(mark(action, t, t, &events, &trace, |s| s.paused == paused)?);
         thread::sleep(SETTLE);
     }
 
+    // `Chess::quit` reads its exit event only after `osascript` returns, so its time can come after
+    // the exit. A thread already blocked on the event stamps it when it wakes. A Chess that ignores
+    // the request for 5 s is killed, and that exit is the one shown.
+    let exit = ExitWatch::arm(pid)?;
+    let exited = thread::spawn(move || exit.wait(EXIT_LIMIT));
     chess.quit()?;
+    let t_exit = exited
+        .join()
+        .map_err(|_| io::Error::other("the exit watch panicked"))??
+        .map(unix)
+        .ok_or_else(|| io::Error::other("Chess did not exit within 15 s of the quit request"))?;
     let t_quit = wait_events(&events, |_, apps| {
         apps.iter()
             .find(|a| a.event == "quit" && a.pid == pid)
             .map(|a| a.at)
     })?
     .ok_or_else(|| io::Error::other("no quit line in --events"))?;
-    marks.push(mark(Action::Quit, t_quit, &events, &trace, |s| {
+    marks.push(mark(Action::Quit, t_exit, t_quit, &events, &trace, |s| {
         s.games.is_empty() && s.cause() == Some("games_quit")
     })?);
     thread::sleep(SETTLE);
 
-    let launch_from_start = marks[0].shown_at.map(|t| t - t_start);
     // Stopping the runtime writes the final lines, so read the counts before it.
     let states = read_events(&events)?.0;
     let trace_entries = read_trace(&trace);
@@ -460,7 +486,6 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
     Ok(Run {
         void: None,
         marks,
-        launch_from_start,
         state_lines: states.len(),
         trace_lines: trace_entries.len(),
         apply_lag_max,
@@ -498,17 +523,18 @@ fn fields(
     ]
 }
 
-/// Finds the first state line at or after `at` for which `shows` holds, then the app's trace entry
-/// for it, and the same for each field.
+/// Finds the first state line at or after `seen_at` for which `shows` holds, then the app's trace
+/// entry for it. The lag runs from `at`, when the change happened.
 fn mark(
     action: Action,
     at: f64,
+    seen_at: f64,
     events: &Path,
     trace: &Path,
     shows: impl Fn(&State) -> bool,
 ) -> io::Result<Mark> {
     let found = wait_events(events, |states, _| {
-        states.iter().position(|s| s.at >= at && shows(s))
+        states.iter().position(|s| s.at >= seen_at && shows(s))
     })?;
     // The app gets up to a second beyond the bar to show it, so a late line is measured, not lost.
     let shown = |seq: u64| {
@@ -523,6 +549,7 @@ fn mark(
         return Ok(Mark {
             action,
             at,
+            seen_at,
             seq: None,
             line_at: None,
             shown_at: None,
@@ -535,6 +562,7 @@ fn mark(
     Ok(Mark {
         action,
         at,
+        seen_at,
         seq: Some(line.seq),
         line_at: Some(line.at),
         shown_at,
@@ -550,29 +578,32 @@ impl Report {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "| run | launch ms | pause ms | resume ms | quit ms | publish ms (launch/pause/resume/quit) | launch from Chess start ms | worst apply ms (all lines) | footprint / pressure changes |\n|---|---|---|---|---|---|---|---|---|"
+            "| run | launch ms | pause ms | resume ms | quit ms | from watcher ms (launch/quit) | publish ms (launch/pause/resume/quit) | worst apply ms (all lines) | footprint / pressure changes |\n|---|---|---|---|---|---|---|---|---|"
         );
         for (i, r) in self.runs.iter().enumerate() {
             if let Some(v) = &r.void {
                 let _ = writeln!(out, "| {} | void: {v} | | | | | | | |", i + 1);
                 continue;
             }
-            let lag = |a| ms(r.marks.iter().find(|m| m.action == a).and_then(|m| m.lag));
+            let find = |a| r.marks.iter().find(|m: &&Mark| m.action == a);
+            let lag = |a| ms(find(a).and_then(|m| m.lag));
+            let watched = |a| ms(find(a).and_then(|m| Some(m.shown_at? - m.seen_at)));
             let publish: Vec<_> = r
                 .marks
                 .iter()
-                .map(|m| ms(m.line_at.map(|t| t - m.at)))
+                .map(|m| ms(m.line_at.map(|t| t - m.seen_at)))
                 .collect();
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} / {} |",
+                "| {} | {} | {} | {} | {} | {} / {} | {} | {} | {} / {} |",
                 i + 1,
                 lag(Action::Launch),
                 lag(Action::Pause),
                 lag(Action::Resume),
                 lag(Action::Quit),
+                watched(Action::Launch),
+                watched(Action::Quit),
                 publish.join(" / "),
-                ms(r.launch_from_start),
                 ms(r.apply_lag_max),
                 r.footprint_changes,
                 r.pressure_changes,
@@ -631,5 +662,65 @@ mod tests {
         };
         assert!((footprint(5.0).unwrap() - 1.5).abs() < 1e-9);
         assert_eq!(footprint(1.5), None);
+    }
+
+    /// Chess starts at 100 s, the watcher reports it at 105 s, and the app shows it 10 ms later.
+    #[test]
+    fn a_launch_the_watcher_saw_late_fails() {
+        let dir = std::env::temp_dir();
+        let tag = format!("elastic-menu-test-{}", process::id());
+        let (events, trace) = (
+            dir.join(format!("{tag}.events")),
+            dir.join(format!("{tag}.trace")),
+        );
+        let _cleanup = [&events, &trace].map(|p| Remove(p.clone()));
+        fs::write(
+            &events,
+            concat!(
+                r#"{"line":"state","seq":1,"at":99.0,"budget":0,"paused":false,"games":[],"footprint":0,"pressure":"normal","last_resize":null}"#,
+                "\n",
+                r#"{"line":"state","seq":2,"at":105.005,"budget":0,"paused":false,"games":["Chess"],"footprint":0,"pressure":"normal","last_resize":{"cause":{"kind":"game"}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fs::write(&trace, "1 99.001\n2 105.01\n").unwrap();
+        let launch = |at| {
+            mark(Action::Launch, at, 105.0, &events, &trace, |s| {
+                s.games.iter().any(|g| g == "Chess") && s.cause() == Some("game")
+            })
+            .unwrap()
+        };
+        let quick = |action| Mark {
+            action,
+            at: 0.0,
+            seen_at: 0.0,
+            seq: Some(1),
+            line_at: Some(0.0),
+            shown_at: Some(0.001),
+            lag: Some(0.001),
+            fields: Vec::new(),
+        };
+        let pass = |launch: Mark| {
+            let run = Run {
+                void: None,
+                marks: vec![
+                    launch,
+                    quick(Action::Pause),
+                    quick(Action::Resume),
+                    quick(Action::Quit),
+                ],
+                state_lines: 2,
+                trace_lines: 2,
+                apply_lag_max: None,
+                footprint_changes: 0,
+                pressure_changes: 0,
+            };
+            judge(&[run], 1).1
+        };
+        let late = launch(100.0);
+        assert!((late.lag.unwrap() - 5.01).abs() < 1e-9);
+        assert!(!pass(late));
+        assert!(pass(launch(105.0)));
     }
 }
