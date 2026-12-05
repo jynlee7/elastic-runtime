@@ -82,16 +82,21 @@ impl Shortfall {
     /// How much memory must be freed. Each byte freed, whether a process's resident memory or
     /// its swapped memory, lowers `swap_used + displaced` by one.
     pub fn over_by(&self) -> Bytes {
-        Bytes((self.swap_used.0 + self.displaced.0).saturating_sub(self.ram.0))
+        Bytes(
+            self.swap_used
+                .0
+                .saturating_add(self.displaced.0)
+                .saturating_sub(self.ram.0),
+        )
     }
 }
 
 /// `Ok` when the machine can hold the session, else how far it is over.
 pub fn decide(machine: &Machine, session: &Session) -> Result<(), Shortfall> {
-    let demand = Bytes(session.budget.0 + session.alloc.0);
+    let demand = Bytes(session.budget.0.saturating_add(session.alloc.0));
     let displaced = Bytes(demand.0.saturating_sub(machine.cheap_room.0));
     let swap_ceiling = Bytes(machine.ram.0.saturating_sub(displaced.0));
-    if machine.swap_used.0 + displaced.0 > machine.ram.0 {
+    if machine.swap_used.0.saturating_add(displaced.0) > machine.ram.0 {
         Err(Shortfall {
             demand,
             displaced,
