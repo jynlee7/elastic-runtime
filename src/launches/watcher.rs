@@ -641,6 +641,69 @@ mod tests {
         assert_eq!(found, vec![(9, "test.game".to_owned())]);
     }
 
+    /// A script runs `launcher` from the bundle, and `launcher` runs the game without `exec`.
+    /// Returns the bundle and the `/bin/sh`, launcher and game processes as pids 8, 9 and 10.
+    #[allow(clippy::type_complexity)]
+    fn bundled_launcher(test: &str) -> (PathBuf, [(libc::pid_t, Option<String>); 3]) {
+        let (bundle, game, _) = script_bundle_with_helper(test);
+        let launcher = bundle.join("Contents/Resources/launcher");
+        std::fs::write(&launcher, "binary").unwrap();
+        let launcher = launcher.to_str().unwrap().to_owned();
+        let procs = [
+            (8, Some("/bin/sh".to_owned())),
+            (9, Some(launcher)),
+            (10, Some(game)),
+        ];
+        (bundle, procs)
+    }
+
+    #[test]
+    fn game_run_by_an_unregistered_bundled_launcher_is_the_launch() {
+        let (bundle, procs) = bundled_launcher("launcher-unregistered");
+        let [sh, launcher, game] = procs.each_ref().map(|(p, e)| (*p, e.as_deref()));
+        let mut scans = Scans::new();
+        scans.parents = vec![(8, 1), (9, 8), (10, 9)];
+        scans.unregistered = vec![8, 9];
+        let events = [
+            scans.events(0, &[]),
+            scans.events(100, &[sh, launcher]),
+            scans.events(200, &[sh, launcher, game]),
+            scans.events(300, &[sh, game]),
+            scans.events(400, &[]),
+        ];
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        let id = || "test.game".to_owned();
+        assert_eq!(
+            events,
+            [
+                vec![],
+                vec![],
+                vec![("launch", 10, id())],
+                vec![],
+                vec![("quit", 10, id())]
+            ]
+        );
+    }
+
+    #[test]
+    fn game_registering_after_its_bundled_launcher_exits_is_the_launch() {
+        let (bundle, procs) = bundled_launcher("launcher-exits");
+        let [sh, launcher, game] = procs.each_ref().map(|(p, e)| (*p, e.as_deref()));
+        let mut scans = Scans::new();
+        scans.parents = vec![(8, 1), (9, 8), (10, 9)];
+        scans.unregistered = vec![8, 9, 10];
+        let early = [
+            scans.events(0, &[]),
+            scans.events(100, &[sh, launcher, game]),
+            scans.events(200, &[game]),
+        ];
+        scans.unregistered = vec![8, 9];
+        let late = scans.events(5000, &[game]);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        assert_eq!(early, [vec![], vec![], vec![]]);
+        assert_eq!(late, [("launch", 10, "test.game".to_owned())]);
+    }
+
     #[test]
     fn unreadable_path_is_retried() {
         let mut scans = Scans::new();
