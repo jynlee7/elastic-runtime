@@ -154,6 +154,18 @@ fn unknown_type_is_an_error() {
 }
 
 #[test]
+fn parses_gpt_oss_mxfp4_experts() {
+    // gpt-oss stores its MoE expert tensors as MXFP4 (ggml id 39): 17 bytes per 32 elements.
+    let mxfp4 = GgmlType::from_id(39).expect("MXFP4 is a known type");
+    let builder = GgufBuilder::new().tensor("blk.0.ffn_down_exps.weight", mxfp4, &[2880, 2880, 32]);
+    let idx = parse_bytes(&builder.build()).unwrap();
+
+    let table: Vec<_> = idx.iter().map(|(_, t)| t.clone()).collect();
+    assert_eq!(table, builder.expected_table());
+    assert_eq!(table[0].len, Bytes(2880 / 32 * 17 * 2880 * 32));
+}
+
+#[test]
 fn span_past_eof_is_an_error() {
     let mut bytes = GgufBuilder::new().tensor("w", GgmlType::F32, &[16]).build();
     bytes.truncate(bytes.len() - 1);

@@ -4,8 +4,9 @@
 ///
 /// Ids, block sizes and type sizes come from ggml's type traits table
 /// (`type_traits[]` in `ggml/src/ggml.c`, ids from `enum ggml_type` in `ggml/include/ggml.h`;
-/// `QK4_0`/`QK_K` and the `block_*` structs fix the sizes). Ids 4 and 5 (Q4_2, Q4_3) and
-/// 31 to 33 (the Q4_0 repack variants) are removed or never stored in files, so they are unknown.
+/// `QK4_0`/`QK_K` and the `block_*` structs fix the sizes). Ids 4 and 5 (Q4_2, Q4_3),
+/// 31 to 33 (the Q4_0 repack variants) and 36 to 38 (the IQ4_NL repack variants) are removed or
+/// never stored in files, so they are unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GgmlType {
     F32,
@@ -37,11 +38,14 @@ pub enum GgmlType {
     F64,
     Iq1M,
     Bf16,
+    Tq1_0,
+    Tq2_0,
+    Mxfp4,
 }
 
 impl GgmlType {
     /// `(type, ggml id, elements per block, bytes per block)`.
-    const TABLE: [(GgmlType, u32, u64, u64); 29] = [
+    const TABLE: [(GgmlType, u32, u64, u64); 32] = [
         (GgmlType::F32, 0, 1, 4),
         (GgmlType::F16, 1, 1, 2),
         (GgmlType::Q4_0, 2, 32, 18),
@@ -71,6 +75,9 @@ impl GgmlType {
         (GgmlType::F64, 28, 1, 8),
         (GgmlType::Iq1M, 29, 256, 56),
         (GgmlType::Bf16, 30, 1, 2),
+        (GgmlType::Tq1_0, 34, 256, 54),
+        (GgmlType::Tq2_0, 35, 256, 66),
+        (GgmlType::Mxfp4, 39, 32, 17),
     ];
 
     fn row(self) -> &'static (GgmlType, u32, u64, u64) {
@@ -124,7 +131,12 @@ mod tests {
             assert_eq!(GgmlType::from_id(id), Some(ty));
             assert_eq!(ty.id(), id);
         }
-        assert_eq!(GgmlType::from_id(4), None);
+        for removed in [4, 5, 31, 32, 33, 36, 37, 38] {
+            assert_eq!(GgmlType::from_id(removed), None);
+        }
+        assert_eq!(GgmlType::from_id(34), Some(GgmlType::Tq1_0));
+        assert_eq!(GgmlType::from_id(35), Some(GgmlType::Tq2_0));
+        assert_eq!(GgmlType::from_id(39), Some(GgmlType::Mxfp4));
         assert_eq!(GgmlType::from_id(9999), None);
     }
 
@@ -134,6 +146,9 @@ mod tests {
         assert_eq!(GgmlType::Q4_0.tensor_bytes(&[64, 2]), Some(2 * 2 * 18));
         assert_eq!(GgmlType::Q4K.tensor_bytes(&[256]), Some(144));
         assert_eq!(GgmlType::Q4K.tensor_bytes(&[100]), None);
+        assert_eq!(GgmlType::Mxfp4.tensor_bytes(&[32]), Some(17));
+        assert_eq!(GgmlType::Tq1_0.tensor_bytes(&[256]), Some(54));
+        assert_eq!(GgmlType::Tq2_0.tensor_bytes(&[256]), Some(66));
         assert_eq!(GgmlType::F32.tensor_bytes(&[u64::MAX, 2]), None);
         assert_eq!(GgmlType::F32.tensor_bytes(&[]), None);
     }
