@@ -765,6 +765,28 @@ mod tests {
     }
 
     #[test]
+    fn game_outliving_its_registered_bundled_launcher_quits_when_the_game_exits() {
+        let (bundle, procs) = bundled_launcher("launcher-registered-exits");
+        let [sh, launcher, game] = procs.each_ref().map(|(p, e)| (*p, e.as_deref()));
+        let mut scans = Scans::new();
+        scans.parents = vec![(8, 1), (9, 8), (10, 9)];
+        scans.unregistered = vec![8];
+        let events = [
+            scans.events(0, &[]),
+            scans.events(100, &[sh, launcher]),
+            scans.events(200, &[sh, launcher, game]),
+            scans.events(300, &[game]),
+        ];
+        let running = scans.running();
+        let quit = scans.events(5000, &[]);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        let id = || "test.game".to_owned();
+        assert_eq!(events, [vec![], vec![("launch", 9, id())], vec![], vec![]]);
+        assert_eq!(running, [(9, id())]);
+        assert_eq!(quit, [("quit", 9, id())]);
+    }
+
+    #[test]
     fn unreadable_path_is_retried() {
         let mut scans = Scans::new();
         assert_eq!(scans.at(0, &[(7, None)]), []);
