@@ -106,3 +106,40 @@ fn load_and_run_name_a_directory_and_a_file_that_is_not_gguf() {
         }
     }
 }
+
+#[test]
+fn a_mib_flag_too_large_for_bytes_is_a_usage_error_that_names_the_flag() {
+    // 2^44 MiB is 2^64 bytes, one more than a u64 holds.
+    let path = "/nonexistent/model.gguf";
+    for (args, flag) in [
+        (
+            &["load", path, "--budget", "17592186044417"][..],
+            "--budget",
+        ),
+        (
+            &["run", "--model", path, "--budget", "17592186044416"],
+            "--budget",
+        ),
+        (
+            &[
+                "run",
+                "--model",
+                path,
+                "--budget",
+                "64",
+                "--floor",
+                "17592186044416",
+            ],
+            "--floor",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_elastic"))
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(flag), "{args:?}: {stderr}");
+        assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
+    }
+}
