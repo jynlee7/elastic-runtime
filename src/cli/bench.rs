@@ -387,12 +387,18 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
-    super::println(report.to_markdown())?;
-    if report.holds {
-        Ok(())
-    } else {
-        Err("the run did not show what its mode requires; see the table".into())
-    }
+    let shown = super::println(report.to_markdown());
+    bar(shown, report.holds, "the run did not show what its mode requires; see the table")
+}
+
+/// End a bench that has shown its report and judged its bar. A failed bar outranks a reader that
+/// went away before the report was written, so the exit code still reports the failure.
+fn bar(
+    shown: Result<(), Box<dyn Error>>,
+    pass: bool,
+    failure: impl Into<Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    if pass { shown } else { Err(failure.into()) }
 }
 
 fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
@@ -457,12 +463,8 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, json)?;
     }
-    super::println(markdown)?;
-    if holds {
-        Ok(())
-    } else {
-        Err("the run did not show what its mode requires; see the table".into())
-    }
+    let shown = super::println(markdown);
+    bar(shown, holds, "the run did not show what its mode requires; see the table")
 }
 fn run_prefetch(args: PrefetchArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.dump_index {
@@ -473,13 +475,9 @@ fn run_prefetch(args: PrefetchArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&rows)?)?;
     }
-    super::print(prefetch::to_markdown(&rows))?;
+    let shown = super::print(prefetch::to_markdown(&rows));
     let failed = prefetch::check(&rows).len();
-    if failed == 0 {
-        Ok(())
-    } else {
-        Err(format!("{failed} rows fail the bar; see the fails column").into())
-    }
+    bar(shown, failed == 0, format!("{failed} rows fail the bar; see the fails column"))
 }
 
 fn run_synth(args: SynthArgs) -> Result<(), Box<dyn Error>> {
@@ -522,11 +520,9 @@ fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
-    super::println(report.to_markdown())?;
-    match report.verdict {
-        pair::Verdict::Pass => Ok(()),
-        verdict => Err(format!("verdict {verdict:?}; see the table").into()),
-    }
+    let shown = super::println(report.to_markdown());
+    let verdict = report.verdict;
+    bar(shown, verdict == pair::Verdict::Pass, format!("verdict {verdict:?}; see the table"))
 }
 
 fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
@@ -576,11 +572,9 @@ fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
-    super::println(report.to_markdown())?;
-    match report.verdict {
-        pair::Verdict::Pass => Ok(()),
-        verdict => Err(format!("verdict {verdict:?}; see the table").into()),
-    }
+    let shown = super::println(report.to_markdown());
+    let verdict = report.verdict;
+    bar(shown, verdict == pair::Verdict::Pass, format!("verdict {verdict:?}; see the table"))
 }
 
 #[derive(clap::Args)]
@@ -625,10 +619,6 @@ fn run_menu(args: MenuArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
-    super::println(report.to_markdown())?;
-    if report.pass {
-        Ok(())
-    } else {
-        Err("an action was shown later than 1 s, or never; see the table".into())
-    }
+    let shown = super::println(report.to_markdown());
+    bar(shown, report.pass, "an action was shown later than 1 s, or never; see the table")
 }
