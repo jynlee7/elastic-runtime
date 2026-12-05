@@ -18,6 +18,16 @@ const MIB: u64 = 1 << 20;
 const FULL: Bytes = Bytes(64 * MIB);
 const FLOOR: Bytes = Bytes(8 * MIB);
 
+/// Sets the runtime's stop flag when dropped. A failed check inside `thread::scope` must still
+/// stop the runtime, or the scope waits on it forever.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+    }
+}
+
 fn model() -> TempFile {
     let mut model = GgufBuilder::new();
     for i in 0..16 {
@@ -228,13 +238,6 @@ fn a_change_that_does_not_resize_is_published_within_100_ms() {
     let (loader, stop, options, publisher) = (&loader, &stop, &options, &publisher);
     thread::scope(|scope| {
         let runtime = scope.spawn(move || run(loader, options, &inputs, &mut log, publisher, stop));
-        // A failed check must still stop the runtime, or the scope waits on it forever.
-        struct Stop<'a>(&'a AtomicBool);
-        impl Drop for Stop<'_> {
-            fn drop(&mut self) {
-                self.0.store(true, Relaxed);
-            }
-        }
         let _stop = Stop(stop);
         // Let the startup state and its warm pass settle, so the 1 s refresh is far off.
         thread::sleep(Duration::from_millis(300));
@@ -333,6 +336,7 @@ fn a_model_file_truncated_under_the_runtime_stops_it_with_an_error_naming_the_fi
     let (loader, stop, options, publisher) = (&loader, &stop, &options, &publisher);
     thread::scope(|scope| {
         let runtime = scope.spawn(move || run(loader, options, &inputs, &mut log, publisher, stop));
+        let _stop = Stop(stop);
         let start = Instant::now();
         while !states(&lines(events.path()))
             .iter()
