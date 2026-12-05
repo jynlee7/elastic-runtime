@@ -55,14 +55,14 @@ enum Bench {
     /// closes.
     #[command(hide = true)]
     Hog {
-        #[arg(long, value_name = "MiB")]
-        mib: u64,
+        #[arg(long, value_name = "MiB", value_parser = super::mib)]
+        mib: Bytes,
     },
     /// Helper for `bench pair`: fills anonymous memory with incompressible data, holds it, exits.
     #[command(hide = true)]
     Alloc {
-        #[arg(long, value_name = "MiB")]
-        mib: u64,
+        #[arg(long, value_name = "MiB", value_parser = super::mib)]
+        mib: Bytes,
         #[arg(long, value_name = "ms")]
         hold_ms: u64,
     },
@@ -71,8 +71,8 @@ enum Bench {
 #[derive(clap::Args)]
 struct ReleaseArgs {
     /// Region size per trial.
-    #[arg(long, value_name = "MiB", default_value_t = 512)]
-    size: u64,
+    #[arg(long, value_name = "MiB", default_value = "512", value_parser = super::mib)]
+    size: Bytes,
     /// Trials per mechanism.
     #[arg(long, default_value_t = 5)]
     repeats: usize,
@@ -87,8 +87,8 @@ struct ReleaseArgs {
 #[derive(clap::Args)]
 struct WarmArgs {
     /// File size per trial.
-    #[arg(long, value_name = "MiB", default_value_t = 1024)]
-    size: u64,
+    #[arg(long, value_name = "MiB", default_value = "1024", value_parser = super::mib)]
+    size: Bytes,
     /// Rounds; each runs every warm path with every eviction once.
     #[arg(long, default_value_t = 5)]
     repeats: usize,
@@ -99,8 +99,8 @@ struct WarmArgs {
     #[arg(long, value_enum, value_delimiter = ',')]
     evict: Vec<Evict>,
     /// Run a second process that holds and keeps writing this much anonymous memory.
-    #[arg(long, value_name = "MiB")]
-    hog: Option<u64>,
+    #[arg(long, value_name = "MiB", value_parser = super::mib)]
+    hog: Option<Bytes>,
     /// Also write the full report, every trial included, as JSON to this file.
     #[arg(long, value_name = "PATH")]
     json: Option<PathBuf>,
@@ -112,8 +112,8 @@ struct ServeArgs {
     #[arg(long, value_name = "GGUF")]
     model: PathBuf,
     /// How many bytes of the file may be in RAM at once.
-    #[arg(long, value_name = "MiB")]
-    budget: u64,
+    #[arg(long, value_name = "MiB", value_parser = super::mib)]
+    budget: Bytes,
     /// Passes over every tensor, in file order.
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..))]
     passes: u64,
@@ -144,8 +144,8 @@ struct ServeArgs {
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..))]
     resize_every: Option<u64>,
     /// The low budget of `--resize-every`.
-    #[arg(long, value_name = "MiB", default_value_t = 128)]
-    floor: u64,
+    #[arg(long, value_name = "MiB", default_value = "128", value_parser = super::mib)]
+    floor: Bytes,
     /// How long `--resize-every` runs.
     #[arg(long, default_value_t = 60)]
     seconds: u64,
@@ -176,8 +176,8 @@ struct SynthArgs {
     #[arg(long, value_name = "PATH")]
     out: PathBuf,
     /// Approximate file size.
-    #[arg(long, value_name = "MiB", default_value_t = 6144)]
-    size: u64,
+    #[arg(long, value_name = "MiB", default_value = "6144", value_parser = super::mib)]
+    size: Bytes,
 }
 
 #[derive(clap::Args)]
@@ -186,14 +186,14 @@ struct PairArgs {
     #[arg(long, value_name = "GGUF")]
     model: PathBuf,
     /// The runtime's budget before the shrink.
-    #[arg(long, value_name = "MiB", default_value_t = 5120)]
-    budget: u64,
+    #[arg(long, value_name = "MiB", default_value = "5120", value_parser = super::mib)]
+    budget: Bytes,
     /// The budget after the shrink (default: the larger of the largest tensor and 256 MiB).
-    #[arg(long, value_name = "MiB")]
-    floor: Option<u64>,
+    #[arg(long, value_name = "MiB", value_parser = super::mib)]
+    floor: Option<Bytes>,
     /// How much the second process allocates.
-    #[arg(long, value_name = "MiB", default_value_t = 4096)]
-    alloc: u64,
+    #[arg(long, value_name = "MiB", default_value = "4096", value_parser = super::mib)]
+    alloc: Bytes,
     /// Control and shrink pairs, alternated.
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..))]
     pairs: u64,
@@ -212,17 +212,17 @@ struct ResizeArgs {
     #[arg(long, value_name = "GGUF")]
     model: Option<PathBuf>,
     /// The synthetic model's size, when no --model is given.
-    #[arg(long, value_name = "MiB", default_value_t = 6144)]
-    size: u64,
+    #[arg(long, value_name = "MiB", default_value = "6144", value_parser = super::mib)]
+    size: Bytes,
     /// The runtime's budget with no game running.
-    #[arg(long, value_name = "MiB", default_value_t = 5120)]
-    budget: u64,
+    #[arg(long, value_name = "MiB", default_value = "5120", value_parser = super::mib)]
+    budget: Bytes,
     /// The budget while a game runs (default: `elastic run`'s).
-    #[arg(long, value_name = "MiB")]
-    floor: Option<u64>,
+    #[arg(long, value_name = "MiB", value_parser = super::mib)]
+    floor: Option<Bytes>,
     /// How much the second process allocates at Chess's first window.
-    #[arg(long, value_name = "MiB", default_value_t = 4096)]
-    alloc: u64,
+    #[arg(long, value_name = "MiB", default_value = "4096", value_parser = super::mib)]
+    alloc: Bytes,
     /// Control and main pairs, alternated.
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..))]
     pairs: u64,
@@ -244,9 +244,9 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         Bench::Pair(args) => run_pair(args),
         Bench::Resize(args) => run_resize(args),
         Bench::Menu(args) => run_menu(args),
-        Bench::Hog { mib } => Ok(warm::hog(Bytes(mib << 20))?),
+        Bench::Hog { mib } => Ok(warm::hog(mib)?),
         Bench::Alloc { mib, hold_ms } => Ok(pair::alloc(
-            Bytes(mib << 20),
+            mib,
             std::time::Duration::from_millis(hold_ms),
         )?),
     }
@@ -255,7 +255,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
 fn run_release(args: ReleaseArgs) -> Result<(), Box<dyn Error>> {
     warn_if_pressured()?;
     let config = Config {
-        size: Bytes(args.size << 20),
+        size: args.size,
         repeats: args.repeats,
         mechanisms: or_all(args.mechanism, &Mechanism::ALL),
         dir: std::env::temp_dir(),
@@ -281,12 +281,8 @@ fn run_release(args: ReleaseArgs) -> Result<(), Box<dyn Error>> {
 }
 
 /// Refuses a session the machine cannot hold, before any file or process exists.
-fn preflight_memory(budget_mib: u64, alloc_mib: u64, skip: bool) -> Result<(), Box<dyn Error>> {
-    let session = preflight::Session {
-        budget: Bytes(budget_mib << 20),
-        alloc: Bytes(alloc_mib << 20),
-    };
-    Ok(preflight::check(&session, skip)?)
+fn preflight_memory(budget: Bytes, alloc: Bytes, skip: bool) -> Result<(), Box<dyn Error>> {
+    Ok(preflight::check(&preflight::Session { budget, alloc }, skip)?)
 }
 
 fn warn_if_pressured() -> Result<(), Box<dyn Error>> {
@@ -307,17 +303,17 @@ fn or_all<T: Clone>(chosen: Vec<T>, all: &[T]) -> Vec<T> {
 fn run_warm(args: WarmArgs) -> Result<(), Box<dyn Error>> {
     warn_if_pressured()?;
     let config = warm::Config {
-        size: Bytes(args.size << 20),
+        size: args.size,
         repeats: args.repeats,
         warms: or_all(args.warm, &Warm::ALL),
         evicts: or_all(args.evict, &Evict::ALL),
         dir: std::env::temp_dir(),
         hog: args
             .hog
-            .map(|mib| -> io::Result<_> {
+            .map(|size| -> io::Result<_> {
                 Ok(HogSpec {
                     exe: std::env::current_exe()?,
-                    size: Bytes(mib << 20),
+                    size,
                 })
             })
             .transpose()?,
@@ -369,7 +365,7 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     }
     let config = serve::Config {
         model: args.model,
-        budget: Bytes(args.budget << 20),
+        budget: args.budget,
         passes: args.passes as usize,
         evict: args.evict,
         warm: args.warm,
@@ -402,7 +398,7 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
 fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     let config = hot::Config {
         model: args.model,
-        budget: Bytes(args.budget << 20),
+        budget: args.budget,
         evict: args.evict,
         warm: args.warm,
         order: args.order,
@@ -433,7 +429,7 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
         Some(ms) => {
             let cycle = hot::Cycle {
                 every: Duration::from_millis(ms),
-                floor: Bytes(args.floor << 20),
+                floor: args.floor,
                 length: Duration::from_secs(args.seconds),
             };
             let on_step = |s: &hot::Step| {
@@ -487,7 +483,7 @@ fn run_prefetch(args: PrefetchArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_synth(args: SynthArgs) -> Result<(), Box<dyn Error>> {
-    let report = synth::run(&args.out, Bytes(args.size << 20))?;
+    let report = synth::run(&args.out, args.size)?;
     writeln!(io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
     Ok(())
 }
@@ -497,9 +493,9 @@ fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
     warn_if_pressured()?;
     let config = pair::Config {
         model: args.model,
-        budget: Bytes(args.budget << 20),
-        floor: args.floor.map(|mib| Bytes(mib << 20)),
-        alloc: Bytes(args.alloc << 20),
+        budget: args.budget,
+        floor: args.floor,
+        alloc: args.alloc,
         pairs: args.pairs as usize,
         exe: std::env::current_exe()?,
     };
@@ -538,10 +534,10 @@ fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
     warn_if_pressured()?;
     let config = resize::Config {
         model: args.model,
-        synth_size: Bytes(args.size << 20),
-        budget: Bytes(args.budget << 20),
-        floor: args.floor.map(|mib| Bytes(mib << 20)),
-        alloc: Bytes(args.alloc << 20),
+        synth_size: args.size,
+        budget: args.budget,
+        floor: args.floor,
+        alloc: args.alloc,
         pairs: args.pairs as usize,
         exe: std::env::current_exe()?,
         dir: std::env::temp_dir(),
@@ -596,8 +592,8 @@ struct MenuArgs {
     #[arg(long, default_value_t = menu::RUNS as u64, value_parser = clap::value_parser!(u64).range(1..))]
     runs: u64,
     /// The runtime's budget. The model is a small synthetic one that fits it.
-    #[arg(long, value_name = "MiB", default_value_t = 64)]
-    size: u64,
+    #[arg(long, value_name = "MiB", default_value = "64", value_parser = super::mib)]
+    size: Bytes,
     /// Control: the app reads through a relay that holds each line this long. The bench must fail.
     #[arg(long, value_name = "ms", default_value_t = 0)]
     client_delay: u64,
@@ -610,7 +606,7 @@ fn run_menu(args: MenuArgs) -> Result<(), Box<dyn Error>> {
     let config = menu::Config {
         app: args.app,
         runs: args.runs as usize,
-        size: Bytes(args.size << 20),
+        size: args.size,
         delay: Duration::from_millis(args.client_delay),
         exe: std::env::current_exe()?,
         dir: std::env::temp_dir(),

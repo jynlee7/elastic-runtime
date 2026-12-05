@@ -14,8 +14,8 @@ pub struct Args {
     /// The GGUF model file.
     path: PathBuf,
     /// How many bytes of the file may be in RAM at once.
-    #[arg(long, value_name = "MiB")]
-    budget: u64,
+    #[arg(long, value_name = "MiB", value_parser = super::mib)]
+    budget: Bytes,
 }
 
 #[derive(Serialize)]
@@ -36,8 +36,7 @@ struct Report {
 }
 
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
-    let budget = Bytes(args.budget << 20);
-    let loader = super::open_model(&args.path, budget)?;
+    let loader = super::open_model(&args.path, args.budget)?;
     let start = Instant::now();
     let (mut bytes_read, mut max_charged) = (0, 0);
     for (id, info) in loader.index().iter() {
