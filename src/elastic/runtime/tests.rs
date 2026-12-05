@@ -27,7 +27,8 @@ fn model() -> TempFile {
 }
 
 fn open(model: &TempFile, budget: Bytes) -> Loader {
-    Loader::open(model.path(), Budget(budget), Box::new(Lru::new())).unwrap()
+    // SAFETY: the temp file is this test's own, and nothing writes it after it is built.
+    unsafe { Loader::open(model.path(), Budget(budget), Box::new(Lru::new())) }.unwrap()
 }
 
 fn options(hold: bool) -> Options {

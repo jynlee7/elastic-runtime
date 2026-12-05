@@ -353,10 +353,18 @@ pub(crate) fn hash(bytes: &[u8]) -> u64 {
 }
 
 /// Invalidates the file's cached pages, then reads every tensor with `F_NOCACHE` and hashes it.
-fn reference(path: &Path, tensors: &[(TensorId, TensorInfo)]) -> io::Result<(Reference, Vec<u64>)> {
+///
+/// # Safety
+///
+/// As for [`run`].
+unsafe fn reference(
+    path: &Path,
+    tensors: &[(TensorId, TensorInfo)],
+) -> io::Result<(Reference, Vec<u64>)> {
     let file = File::open(path)?;
     let len = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
-    let map = FileMap::map(&file, len)?;
+    // SAFETY: the caller keeps the file unchanged while the map lives.
+    let map = unsafe { FileMap::map(&file, len) }?;
     map.invalidate(0..len)?;
     let resident_before = Bytes((map.resident_pages()? * page_size()) as u64);
     map.unmap()?;
@@ -436,7 +444,12 @@ impl Sampler<'_> {
 }
 
 /// Runs the reference pass and `config.passes` passes, calling `on_pass` after each.
-pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result<Report> {
+///
+/// # Safety
+///
+/// `config.model` must not be truncated or rewritten until `run` returns, `on_pass` included. The
+/// bench reads it through shared mappings, as [`Loader::open`] does.
+pub unsafe fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result<Report> {
     if config.stride == 0 || config.passes == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -449,7 +462,8 @@ pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result
     let tensors: Vec<(TensorId, TensorInfo)> =
         index.iter().map(|(id, t)| (id, t.clone())).collect();
     let file = index.file_len();
-    let (reference, expected) = reference(&config.model, &tensors)?;
+    // SAFETY: this function's caller keeps the model file unchanged.
+    let (reference, expected) = unsafe { reference(&config.model, &tensors) }?;
 
     let loader_budget = match config.evict {
         Evict::Invalidate | Evict::Dontneed => config.budget,
@@ -467,12 +481,15 @@ pub fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io::Result
         ..Paths::default()
     };
     let footprint_before = self_footprint()?;
-    let loader = Loader::open_with(
-        &config.model,
-        Budget(loader_budget),
-        Box::new(Lru::new()),
-        paths,
-    )
+    // SAFETY: this function's caller keeps the model file unchanged.
+    let loader = unsafe {
+        Loader::open_with(
+            &config.model,
+            Budget(loader_budget),
+            Box::new(Lru::new()),
+            paths,
+        )
+    }
     .map_err(load_err)?;
     let resident_after_open = loader.resident_bytes()?;
     let mut sampler = Sampler {

@@ -67,7 +67,7 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::gguf::{self, GgufError, ModelIndex, TensorId, TensorInfo};
 use crate::stats::Bytes;
@@ -303,8 +303,28 @@ struct State {
     rewarming: HashSet<TensorId>,
 }
 
+/// The model file's size and modification time, which change when it is truncated or rewritten
+/// in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+}
+
+impl FileStamp {
+    fn of(file: &File) -> io::Result<Self> {
+        let meta = file.metadata()?;
+        Ok(Self {
+            len: meta.len(),
+            modified: meta.modified()?,
+        })
+    }
+}
+
 pub struct Loader {
     file: File,
+    /// The file as `open` found it.
+    opened_as: FileStamp,
     /// Read-only, shared, and never remapped.
     map: FileMap,
     index: ModelIndex,
@@ -324,21 +344,32 @@ impl Loader {
     /// Parses and maps `path` and invalidates every page of it, so the first `get` of each tensor
     /// starts cold without `purge` or root.
     ///
-    /// The file must not be truncated or rewritten while the loader is open.
-    pub fn open(
+    /// # Safety
+    ///
+    /// The file must not be truncated or rewritten while the loader is open. A guard reads the
+    /// file through a shared mapping, so a read past a truncation raises SIGBUS, and a rewrite
+    /// changes the bytes under a live `&[u8]`. To replace a model, write a new file and rename it
+    /// over the old path; the open file stays intact. [`Loader::audit`] reports a change to the
+    /// file's size or modification time, but it cannot stop a read that races the change.
+    pub unsafe fn open(
         path: &Path,
         budget: Budget,
         policy: Box<dyn ResidencyPolicy>,
     ) -> Result<Self, LoadError> {
-        Self::open_with(path, budget, policy, Paths::default())
+        // SAFETY: `open_with` has the same contract, which the caller upholds.
+        unsafe { Self::open_with(path, budget, policy, Paths::default()) }
     }
 
     /// [`Loader::open`] with the eviction and warm paths chosen, so the serve bench can run the
     /// controls that must fail. The invalidation of the whole file at open runs in every mode, so
     /// every control starts cold, and a hit still probes its pages. In [`Warm::Fault`] a rewarm
     /// reads nothing either.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Loader::open`].
     #[doc(hidden)]
-    pub fn open_with(
+    pub unsafe fn open_with(
         path: &Path,
         budget: Budget,
         policy: Box<dyn ResidencyPolicy>,
@@ -352,11 +383,13 @@ impl Loader {
             .into());
         }
         let file = File::open(path)?;
+        let opened_as = FileStamp::of(&file)?;
         let index = gguf::parse(&file)?;
         // Read-ahead would cache about 4 MiB past each read, pages the ledger does not charge.
         sys::set_readahead(&file, false)?;
         let len = usize::try_from(index.file_len().0).map_err(io::Error::other)?;
-        let map = FileMap::map(&file, len)?;
+        // SAFETY: the caller keeps the file unchanged while the loader, and so the map, lives.
+        let map = unsafe { FileMap::map(&file, len) }?;
         map.invalidate(0..len)?;
         let specs: Vec<TensorSpec> = index
             .iter()
@@ -365,6 +398,7 @@ impl Loader {
         let ledger = Residency::new(&specs, budget.0.0, policy);
         Ok(Self {
             file,
+            opened_as,
             map,
             index,
             paths,
@@ -463,7 +497,17 @@ impl Loader {
     /// Probes each resident tensor's pages with `mincore` and tells the ledger which charged pages
     /// the kernel took, so the next `get` of that tensor reads them back. The cost is the resident
     /// bytes, about 30–40 ms per GiB. Never call it per `get`.
+    ///
+    /// Fails first if the file's size or modification time differs from what `open` saw: the
+    /// file was truncated or rewritten, which breaks [`Loader::open`]'s contract.
     pub fn audit(&self) -> io::Result<Audit> {
+        let now = FileStamp::of(&self.file)?;
+        if now != self.opened_as {
+            return Err(io::Error::other(format!(
+                "model file changed since open: was {} bytes modified {:?}, now {} bytes modified {:?}",
+                self.opened_as.len, self.opened_as.modified, now.len, now.modified
+            )));
+        }
         let (charged, resident) = {
             let st = self.lock();
             let view = st.ledger.view();

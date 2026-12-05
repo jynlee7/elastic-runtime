@@ -126,7 +126,8 @@ fn serve_with(file: &TempFile, evict: Evict, warm: Warm) -> Report {
         warm,
         stride: 1,
     };
-    run(&config, |_, _| {}).unwrap()
+    // SAFETY: the model is the test's own temp file, which nothing writes after it is built.
+    unsafe { run(&config, |_, _| {}) }.unwrap()
 }
 
 fn verdict(report: &Report, check: Check) -> bool {
@@ -241,7 +242,8 @@ fn a_zero_stride_or_pass_count_is_an_error_not_a_panic() {
             warm: Warm::Pread,
             stride,
         };
-        let err = run(&config, |_, _| {}).unwrap_err();
+        // SAFETY: as in `serve_with`.
+        let err = unsafe { run(&config, |_, _| {}) }.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }

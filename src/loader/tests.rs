@@ -73,21 +73,28 @@ impl Fixture {
     }
 
     fn open(&self, budget: u64) -> Loader {
-        Loader::open(
-            self.file.path(),
-            Budget(Bytes(budget)),
-            Box::new(Lru::new()),
-        )
+        // SAFETY: the fixture's file is this test's own. Only `audit_reports_a_truncated_file`
+        // changes it, and it never reads through the mapping afterwards.
+        unsafe {
+            Loader::open(
+                self.file.path(),
+                Budget(Bytes(budget)),
+                Box::new(Lru::new()),
+            )
+        }
         .unwrap()
     }
 
     fn open_with(&self, budget: u64, paths: Paths) -> Loader {
-        Loader::open_with(
-            self.file.path(),
-            Budget(Bytes(budget)),
-            Box::new(Lru::new()),
-            paths,
-        )
+        // SAFETY: the fixture's file is this test's own, and nothing writes it after it is built.
+        unsafe {
+            Loader::open_with(
+                self.file.path(),
+                Budget(Bytes(budget)),
+                Box::new(Lru::new()),
+                paths,
+            )
+        }
         .unwrap()
     }
 
@@ -627,11 +634,31 @@ fn the_trace_goes_to_a_file_as_fixed_records() {
 #[test]
 fn open_reports_a_missing_file_and_a_bad_header() {
     let fx = Fixture::new();
-    let open = |path: &Path| Loader::open(path, Budget(Bytes(BUDGET)), Box::new(Lru::new()));
+    // SAFETY: neither open succeeds, so nothing is mapped.
+    let open =
+        |path: &Path| unsafe { Loader::open(path, Budget(Bytes(BUDGET)), Box::new(Lru::new())) };
     let missing = fx.file.path().with_extension("missing");
     assert!(matches!(open(&missing), Err(LoadError::Io(_))));
     let junk = TempFile::with_bytes(&[7u8; 4096]).unwrap();
     assert!(matches!(open(junk.path()), Err(LoadError::Format(_))));
+}
+
+#[test]
+fn audit_reports_a_truncated_file() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let id = fx.small()[0];
+    drop(loader.get(id).unwrap());
+    assert!(loader.audit().is_ok());
+    // Nothing reads through the mapping after this: a read past the new end would raise SIGBUS.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(fx.file.path())
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    let err = loader.audit().unwrap_err();
+    assert!(err.to_string().contains("changed since open"), "{err}");
 }
 
 /// Starts `workers` threads that each make `gets` random gets among `ids`, comparing every byte.

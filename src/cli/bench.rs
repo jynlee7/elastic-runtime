@@ -375,7 +375,7 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
         warm: args.warm,
         stride: args.stride as usize,
     };
-    let report = serve::run(&config, |n, p| {
+    let on_pass = |n: usize, p: &serve::Pass| {
         eprintln!(
             "pass {}: {} misses, {:.2} GiB/s, {} major faults, {} mismatches",
             n + 1,
@@ -384,7 +384,10 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
             p.major_faults,
             p.mismatches.len()
         );
-    })?;
+    };
+    // SAFETY: model files are immutable inputs; the README tells users to replace one by rename,
+    // never in place, while it is loaded.
+    let report = unsafe { serve::run(&config, on_pass) }?;
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
@@ -406,7 +409,7 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     };
     let (markdown, json, holds) = match args.resize_every {
         None => {
-            let report = hot::run_hot(&config, args.passes as usize, args.steal_every, |n, p| {
+            let on_pass = |n: usize, p: &hot::HotPass| {
                 eprintln!(
                     "pass {}: {} hits, {} misses, stole {} KiB, read back {} KiB, {} major faults, {} mismatches",
                     n + 1,
@@ -417,7 +420,10 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
                     p.major_faults,
                     p.mismatches
                 );
-            })?;
+            };
+            let passes = args.passes as usize;
+            // SAFETY: as in `run_serve`.
+            let report = unsafe { hot::run_hot(&config, passes, args.steal_every, on_pass) }?;
             (
                 report.to_markdown(),
                 serde_json::to_string_pretty(&report)?,
@@ -430,7 +436,7 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
                 floor: Bytes(args.floor << 20),
                 length: Duration::from_secs(args.seconds),
             };
-            let report = hot::run_resize(&config, cycle, |s| {
+            let on_step = |s: &hot::Step| {
                 eprintln!(
                     "{:.0} ms: to {} MiB in {:.0} ms, still pinned {} MiB, mincore {} concurrent, {} frozen, {} in flight, {} quiescent",
                     s.at_ms,
@@ -442,7 +448,9 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
                     s.in_flight.map_or_else(|| "–".to_owned(), |f| (f.resident.0 >> 20).to_string()),
                     s.quiescent.0 >> 20,
                 );
-            })?;
+            };
+            // SAFETY: as in `run_serve`.
+            let report = unsafe { hot::run_resize(&config, cycle, on_step) }?;
             (
                 report.to_markdown(),
                 serde_json::to_string_pretty(&report)?,
@@ -496,7 +504,7 @@ fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
         exe: std::env::current_exe()?,
     };
     let mib = |b: Bytes| b.0 >> 20;
-    let report = pair::run(&config, |r| match (&r.measured, &r.void) {
+    let on_run = |r: &pair::Run| match (&r.measured, &r.void) {
         (Some(m), void) => eprintln!(
             "{:?}: swap growth {} MiB, idle drift {} MiB, free at alloc {} MiB, shrink {}, fill {:.0} ms, \
              holder read {} MiB, errors {}{}",
@@ -512,7 +520,9 @@ fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
             void.as_deref().map_or(String::new(), |v| format!(", void: {v}")),
         ),
         (None, void) => eprintln!("{:?}: void: {}", r.arm, void.as_deref().unwrap_or("")),
-    })?;
+    };
+    // SAFETY: as in `run_serve`.
+    let report = unsafe { pair::run(&config, on_run) }?;
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
@@ -538,7 +548,7 @@ fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
     };
     let mib = |b: Bytes| b.0 >> 20;
     let ms = |s: Option<f64>| s.map_or("–".into(), |s| format!("{:.0} ms", s * 1e3));
-    let report = resize::run(&config, |r| {
+    let on_run = |r: &resize::Run| {
         let void = r.void.as_deref().map_or(String::new(), |v| format!(", void: {v}"));
         let hold = r.hold.map_or("no final hold line".into(), |h| {
             format!(
@@ -563,7 +573,10 @@ fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
             ),
             None => eprintln!("{:?}: {hold}{void}", r.arm),
         }
-    })?;
+    };
+    // SAFETY: as in `run_serve`. A synthetic model is the bench's own file, which nothing else
+    // writes.
+    let report = unsafe { resize::run(&config, on_run) }?;
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }

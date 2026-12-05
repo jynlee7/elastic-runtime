@@ -654,7 +654,8 @@ fn file_trial_on(
         return Err(io::Error::other("uncached read returned wrong data"));
     }
     let file = File::open(path)?;
-    let map = FileMap::map(&file, len)?;
+    // SAFETY: `path` is the trial's own temp file, which nothing writes after it is built.
+    let map = unsafe { FileMap::map(&file, len) }?;
     let resident_before_first_touch = map.resident_pages()? as u64;
     let baseline = Snapshot::take()?;
     let (first_touch_ns, first_touch_faults, correct) = pass(|| check_pages(&map, page_size, seed));
@@ -677,7 +678,8 @@ fn file_trial_on(
     let (reuse_ns, map) = match kept {
         Some(map) => (None, map),
         None => {
-            let (ns, map) = timed(|| FileMap::map(&file, len));
+            // SAFETY: as above.
+            let (ns, map) = timed(|| unsafe { FileMap::map(&file, len) });
             (Some(ns), map?)
         }
     };

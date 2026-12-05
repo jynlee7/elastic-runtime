@@ -26,6 +26,8 @@ To add a subcommand, create `src/cli/<name>.rs` with a `pub struct Args` (clap) 
 
 `is_game` comes from the app's `LSApplicationCategoryType` (`public.app-category.games` or any `*-games`). Many Steam and Windows-port games declare none and read `false`; library callers can add their bundle ids to `launches::GameRules::extra` to mark them as games.
 
+To replace a model file while `elastic load` or `elastic run` has it open, write the new file next to it and `mv` it over the old path. Do not copy over the file in place (`cp new.gguf model.gguf`, an in-place re-download, anything that opens it with `O_TRUNC`). The loader reads the file through a shared mapping, so a truncation kills the process with SIGBUS and a rewrite changes bytes it already handed out.
+
 Two end-to-end tests are gated:
 
 - `tests/pressure_sim.rs` needs root to simulate pressure: `sudo -E env "PATH=$PATH" ELASTIC_PRESSURE_SIM=1 cargo test --test pressure_sim`.

@@ -33,7 +33,9 @@ fn open_model(
         gguf::GgufError,
         loader::{Budget, LoadError, Loader, policy::Lru},
     };
-    Loader::open(path, Budget(budget), Box::new(Lru::new())).map_err(|err| {
+    // SAFETY: model files are immutable inputs; the README tells users to replace one by rename,
+    // never in place, while it is loaded.
+    unsafe { Loader::open(path, Budget(budget), Box::new(Lru::new())) }.map_err(|err| {
         let path = path.display();
         match err {
             // After the path, an io error reads best without the "io error" prefix.

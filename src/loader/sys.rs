@@ -292,8 +292,9 @@ impl Deref for Anon {
 /// A read-only shared mapping of a file's first `len` bytes.
 ///
 /// The file must not be truncated or rewritten while it is mapped: reads past a truncation fault
-/// (SIGBUS), and rewritten bytes would change under a live `&[u8]`. Model files are immutable
-/// inputs, and every loader that maps one relies on the same contract.
+/// (SIGBUS), and rewritten bytes would change under a live `&[u8]`. [`FileMap::map`] is unsafe, so
+/// each caller states why its file stays unchanged. Each public function that maps a caller's
+/// file (`Loader::open` and the benches that take a model path) is unsafe with the same contract.
 pub struct FileMap(Mapping);
 
 // SAFETY: the mapping is read-only. Every method takes `&self` and either reads mapped memory or
@@ -303,7 +304,13 @@ unsafe impl Send for FileMap {}
 unsafe impl Sync for FileMap {}
 
 impl FileMap {
-    pub fn map(file: &File, len: usize) -> io::Result<Self> {
+    /// Maps the first `len` bytes of `file`, read-only and shared.
+    ///
+    /// # Safety
+    ///
+    /// The file must not be truncated or rewritten while the mapping lives (see the type's
+    /// contract).
+    pub unsafe fn map(file: &File, len: usize) -> io::Result<Self> {
         Mapping::mmap(len, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd()).map(Self)
     }
 
@@ -315,7 +322,7 @@ impl FileMap {
             self.0.len
         );
         // SAFETY: the range is inside a live PROT_READ mapping that outlives `&self`, and the
-        // file is not modified while mapped (see the type's contract).
+        // file is not modified while mapped, as `map`'s caller promised.
         unsafe {
             std::slice::from_raw_parts(
                 self.0.addr.as_ptr().cast::<u8>().add(range.start),
