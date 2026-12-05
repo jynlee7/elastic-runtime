@@ -24,6 +24,7 @@ def snapshot():
             "full": 6*GiB, "floor": 2*GiB, "charged": 0, "pinned": 0, "footprint": (300 + s) << 20,
             "pressure": "normal", "paused": state["paused"], "games": (["Chess"] if shrunk else []) + sorted(APPS.get(i, i) for i in state["marked"]),
             "candidates": [{"bundle_id": i, "name": n, "marked": i in state["marked"]} for i, n in APPS.items()],
+            "games_file_error": None,
             "last_resize": {"at": time.time(), "from": 6*GiB, "to": 2*GiB, "took_ms": 300,
                             "cause": {"kind": "game", "name": "Chess"} if not state["paused"] else {"kind": "paused"}, "met_deadline": True,
                             "still_pinned": 0}, "warming": False}

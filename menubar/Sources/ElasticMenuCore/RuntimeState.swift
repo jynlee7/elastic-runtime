@@ -14,10 +14,13 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
     public let paused: Bool
     public let games: [String]
     public let candidates: [Candidate]
+    /// Why the runtime could not save the marked apps. `nil` once a save works.
+    public let gamesFileError: String?
     public let lastResize: Resize?
 
     private enum CodingKeys: String, CodingKey {
         case seq, at, budget, full, floor, footprint, pressure, paused, games, candidates
+        case gamesFileError = "games_file_error"
         case lastResize = "last_resize"
     }
 
@@ -33,12 +36,14 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
         paused = try c.decode(Bool.self, forKey: .paused)
         games = try c.decode([String].self, forKey: .games)
         candidates = try c.decode([Candidate].self, forKey: .candidates)
+        gamesFileError = try c.decode(String?.self, forKey: .gamesFileError)
         lastResize = try c.decode(Resize?.self, forKey: .lastResize)
     }
 
     public init(
         seq: UInt64, at: Double, budget: UInt64, full: UInt64, floor: UInt64, footprint: UInt64,
-        pressure: Pressure, paused: Bool, games: [String], candidates: [Candidate], lastResize: Resize?
+        pressure: Pressure, paused: Bool, games: [String], candidates: [Candidate], gamesFileError: String?,
+        lastResize: Resize?
     ) {
         self.seq = seq
         self.at = at
@@ -50,6 +55,7 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
         self.paused = paused
         self.games = games
         self.candidates = candidates
+        self.gamesFileError = gamesFileError
         self.lastResize = lastResize
     }
 
@@ -143,8 +149,11 @@ public extension RuntimeState {
             "Memory pressure \(pressure.rawValue)",
             games.isEmpty ? "No games running" : "Playing \(games.joined(separator: ", "))",
             lastResize.map { "Last resize \($0.cause.menuText)" } ?? "No resize yet",
-        ]
+        ] + [saveErrorRow].compactMap { $0 }
     }
+
+    /// Shown in the main rows and atop the "Treat as game" submenu while marks are not saved.
+    var saveErrorRow: String? { gamesFileError.map { "Cannot save game list: \($0)" } }
 
     /// The text beside the icon.
     var title: String { paused ? "\(gib(budget))G ⏸" : "\(gib(budget))G" }

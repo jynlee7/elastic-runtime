@@ -90,6 +90,7 @@ pub fn run(
             warm: Some(warm),
             controller: Controller::with_marked(options.config, options.marked.clone()),
             seq: 0,
+            games_file_error: None,
             last_resize: None,
             state: None,
             hold: HoldStats::default(),
@@ -117,6 +118,8 @@ struct Control<'a> {
     warm: Option<mpsc::Sender<u64>>,
     controller: Controller,
     seq: u64,
+    /// Why the last save of the marked apps failed. Cleared by the next save that works.
+    games_file_error: Option<String>,
     last_resize: Option<ResizeRecord>,
     /// The last state written.
     state: Option<RuntimeState>,
@@ -230,15 +233,16 @@ impl Control<'_> {
     }
 
     /// Writes the marked apps before the state line that shows them, so a client that sees the
-    /// mark can restart the runtime and still find it. A failed write is reported and the mark
-    /// stays in memory.
-    fn save_marked(&self) {
+    /// mark can restart the runtime and still find it. A failed write is reported on stderr and
+    /// in the state line, and the mark stays in memory.
+    fn save_marked(&mut self) {
         let Some(path) = &self.options.games_file else {
             return;
         };
-        if let Err(e) = games::save(path, self.controller.marked()) {
-            eprintln!("elastic: cannot save {}: {e}", path.display());
-        }
+        self.games_file_error = games::save(path, self.controller.marked())
+            .inspect_err(|e| eprintln!("elastic: cannot save {}: {e}", path.display()))
+            .err()
+            .map(|e| e.to_string());
     }
 
     /// Rebuilds the state and the hold counters, and writes each that changed.
@@ -278,6 +282,7 @@ impl Control<'_> {
                 .map(|app| app.name.clone())
                 .collect(),
             candidates: self.controller.candidates(),
+            games_file_error: self.games_file_error.clone(),
             last_resize: self.last_resize.clone(),
             warming: self.warmer.warming(),
         };

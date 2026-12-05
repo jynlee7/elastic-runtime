@@ -28,6 +28,7 @@ final class RuntimeStateTests: XCTestCase {
                     .init(bundleId: "com.apple.TextEdit", name: "TextEdit", marked: false),
                     .init(bundleId: "com.valvesoftware.steam", name: "Steam", marked: true),
                 ],
+                gamesFileError: nil,
                 lastResize: .init(at: 1_700_000_001.0, from: 6144 * mib, to: 2048 * mib, cause: .game("Chess"))))
         XCTAssertEqual(
             state.rows,
@@ -40,7 +41,7 @@ final class RuntimeStateTests: XCTestCase {
     /// Every field the app reads must fail the decode when the runtime renames it.
     func testRenamingAnyReadFieldFails() throws {
         let object = try fixtureObject()
-        for key in ["seq", "at", "budget", "full", "floor", "footprint", "pressure", "paused", "games", "candidates", "last_resize"] {
+        for key in ["seq", "at", "budget", "full", "floor", "footprint", "pressure", "paused", "games", "candidates", "games_file_error", "last_resize"] {
             var renamed = object
             renamed["\(key)_renamed"] = renamed.removeValue(forKey: key)
             XCTAssertThrowsError(try decode(renamed), "renaming \(key) must fail")
@@ -92,6 +93,24 @@ final class RuntimeStateTests: XCTestCase {
             XCTAssertEqual(cause.menuText, text)
         }
         XCTAssertThrowsError(try JSONDecoder().decode(RuntimeState.Cause.self, from: Data(#"{"kind":"new"}"#.utf8)))
+    }
+
+    func testGamesFileErrorIsShownUntilASaveWorks() throws {
+        var object = try fixtureObject()
+        object["games_file_error"] = "Permission denied (os error 13)"
+        let failed = try decode(object)
+        XCTAssertEqual(failed.gamesFileError, "Permission denied (os error 13)")
+        XCTAssertEqual(failed.saveErrorRow, "Cannot save game list: Permission denied (os error 13)")
+        XCTAssertEqual(failed.rows.last, failed.saveErrorRow)
+
+        object["games_file_error"] = NSNull()
+        let saved = try decode(object)
+        XCTAssertNil(saved.gamesFileError)
+        XCTAssertNil(saved.saveErrorRow)
+        XCTAssertEqual(saved.rows.last, "Last resize shrank for Chess")
+
+        object["games_file_error"] = 13
+        XCTAssertThrowsError(try decode(object), "a non-string error must fail")
     }
 
     func testCandidatesMayBeEmpty() throws {

@@ -983,6 +983,7 @@ mod tests {
             paused: false,
             games: Vec::new(),
             candidates: Vec::new(),
+            games_file_error: None,
             last_resize: resize,
             warming,
         };
