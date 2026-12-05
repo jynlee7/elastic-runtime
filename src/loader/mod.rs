@@ -64,7 +64,7 @@ use std::fs::File;
 use std::io;
 use std::ops::{Deref, Range};
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -323,6 +323,8 @@ impl FileStamp {
 
 pub struct Loader {
     file: File,
+    /// The path `open` was given, for error messages.
+    path: PathBuf,
     /// The file as `open` found it.
     opened_as: FileStamp,
     /// Read-only, shared, and never remapped.
@@ -398,6 +400,7 @@ impl Loader {
         let ledger = Residency::new(&specs, budget.0.0, policy);
         Ok(Self {
             file,
+            path: path.to_owned(),
             opened_as,
             map,
             index,
@@ -498,16 +501,9 @@ impl Loader {
     /// the kernel took, so the next `get` of that tensor reads them back. The cost is the resident
     /// bytes, about 30–40 ms per GiB. Never call it per `get`.
     ///
-    /// Fails first if the file's size or modification time differs from what `open` saw: the
-    /// file was truncated or rewritten, which breaks [`Loader::open`]'s contract.
+    /// Fails first as [`Loader::check_file`] does.
     pub fn audit(&self) -> io::Result<Audit> {
-        let now = FileStamp::of(&self.file)?;
-        if now != self.opened_as {
-            return Err(io::Error::other(format!(
-                "model file changed since open: was {} bytes modified {:?}, now {} bytes modified {:?}",
-                self.opened_as.len, self.opened_as.modified, now.len, now.modified
-            )));
-        }
+        self.check_file()?;
         let (charged, resident) = {
             let st = self.lock();
             let view = st.ledger.view();
@@ -563,6 +559,24 @@ impl Loader {
             incore: Bytes(incore * PAGE_SIZE),
             stolen: Bytes(missing * PAGE_SIZE),
         })
+    }
+
+    /// Fails if the file's size or modification time differs from what `open` saw: the file was
+    /// truncated or rewritten, which breaks [`Loader::open`]'s contract. It is one `fstat`, about
+    /// 0.3 µs, so a caller can run it on every tick.
+    pub fn check_file(&self) -> io::Result<()> {
+        let now = FileStamp::of(&self.file)?;
+        if now == self.opened_as {
+            return Ok(());
+        }
+        Err(io::Error::other(format!(
+            "model file {} changed since open: was {} bytes modified {:?}, now {} bytes modified {:?}",
+            self.path.display(),
+            self.opened_as.len,
+            self.opened_as.modified,
+            now.len,
+            now.modified
+        )))
     }
 
     /// Bytes of the file in RAM, by `mincore` over the whole mapping: 30–40 ms per GiB of file.
