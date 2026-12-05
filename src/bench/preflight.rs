@@ -311,6 +311,21 @@ mod tests {
         assert_eq!(got.swap_ceiling, Bytes((RAM - 9216 + 119) * MIB));
     }
 
+    /// The CLI accepts sizes up to 2^64 - 2^20 bytes, so `budget + alloc` can pass `u64::MAX`.
+    #[test]
+    fn a_session_past_u64_max_is_refused() {
+        let largest = Bytes(u64::MAX - MIB + 1);
+        for alloc in [largest, Bytes(4096 * MIB)] {
+            let s = Session {
+                budget: largest,
+                alloc,
+            };
+            let got = decide(&machine(2048, 1024), &s).unwrap_err();
+            assert_eq!(got.demand, Bytes(u64::MAX));
+            assert_eq!(got.over_by(), Bytes(u64::MAX - RAM * MIB));
+        }
+    }
+
     /// A session larger than RAM is refused even with no swap in use.
     #[test]
     fn displaced_beyond_ram_is_refused_with_and_without_swap() {
