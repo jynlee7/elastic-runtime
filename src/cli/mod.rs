@@ -47,6 +47,33 @@ fn open_model(
     })
 }
 
+/// A size given in MiB on the command line, in bytes. Refuses one that does not fit in a `u64`.
+fn mib(text: &str) -> Result<elastic::stats::Bytes, String> {
+    let mib: u64 = text.parse().map_err(|e| format!("{e}"))?;
+    mib.checked_mul(1024 * 1024)
+        .map(elastic::stats::Bytes)
+        .ok_or_else(|| format!("{mib} MiB does not fit in 64 bits of bytes"))
+}
+
+#[cfg(test)]
+mod tests {
+    use elastic::stats::Bytes;
+
+    #[test]
+    fn mib_takes_every_size_that_fits_in_bytes_and_refuses_the_next() {
+        assert_eq!(super::mib("0"), Ok(Bytes(0)));
+        // u64::MAX rounded down to a whole MiB.
+        assert_eq!(
+            super::mib("17592186044415"),
+            Ok(Bytes(18_446_744_073_708_503_040))
+        );
+        assert_eq!(
+            super::mib("17592186044416"),
+            Err("17592186044416 MiB does not fit in 64 bits of bytes".into())
+        );
+    }
+}
+
 subcommands! {
     Bench => bench,
     Load => load,

@@ -14,9 +14,8 @@ use elastic::{
     stats::Bytes,
 };
 
-const MIB: u64 = 1 << 20;
 /// The floor when `--floor` is not given, if the largest tensor's pages take less.
-const MIN_FLOOR: Bytes = Bytes(256 * MIB);
+const MIN_FLOOR: Bytes = Bytes(256 * 1024 * 1024);
 const SHRINK_DEADLINE: Duration = Duration::from_secs(1);
 
 /// Run the elastic runtime: hold a model in a budget that shrinks while a game runs.
@@ -26,12 +25,12 @@ pub struct Args {
     #[arg(long)]
     model: PathBuf,
     /// The budget with no game running.
-    #[arg(long, value_name = "MiB")]
-    budget: u64,
+    #[arg(long, value_name = "MiB", value_parser = super::mib)]
+    budget: Bytes,
     /// The budget while a game runs. At least the pages of the largest tensor. Default: the larger
     /// of those and 256 MiB.
-    #[arg(long, value_name = "MiB")]
-    floor: Option<u64>,
+    #[arg(long, value_name = "MiB", value_parser = super::mib)]
+    floor: Option<Bytes>,
     /// Seconds with no game running before the budget grows back.
     #[arg(long, value_name = "s", default_value = "10", value_parser = seconds)]
     grace: Duration,
@@ -84,13 +83,13 @@ fn seconds(text: &str) -> Result<Duration, String> {
 }
 
 pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
-    let full = Bytes(args.budget * MIB);
+    let full = args.budget;
     let loader = super::open_model(&args.model, full)?;
     // The ledger charges the pages a tensor touches, so an unaligned tensor can need a page more
     // than its length.
     let largest = loader.index().iter().map(|(_, t)| tensor_pages(t)).max();
     let largest = Bytes(largest.unwrap_or(0) * PAGE_SIZE);
-    let floor = args.floor.map_or(largest.max(MIN_FLOOR), |mib| Bytes(mib * MIB));
+    let floor = args.floor.unwrap_or(largest.max(MIN_FLOOR));
     if floor < largest {
         return Err(format!("--floor is below the pages of the largest tensor, {largest:?}").into());
     }
