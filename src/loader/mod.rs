@@ -181,6 +181,8 @@ pub enum LoadError {
         pinned: Bytes,
         budget: Bytes,
     },
+    /// The id names no tensor of this loader's model, such as an id from another model's index.
+    UnknownTensor(TensorId),
     Io(io::Error),
     Format(GgufError),
 }
@@ -243,6 +245,7 @@ impl fmt::Display for LoadError {
                 "need {} bytes but {} are pinned in a {} byte budget",
                 need.0, pinned.0, budget.0
             ),
+            Self::UnknownTensor(tensor) => write!(f, "no tensor {} in this model", tensor.0),
             Self::Io(e) => write!(f, "io error: {e}"),
             Self::Format(e) => write!(f, "{e}"),
         }
@@ -254,7 +257,7 @@ impl std::error::Error for LoadError {
         match self {
             Self::Io(e) => Some(e),
             Self::Format(e) => Some(e),
-            Self::TooLarge { .. } | Self::Pinned { .. } => None,
+            Self::TooLarge { .. } | Self::Pinned { .. } | Self::UnknownTensor(_) => None,
         }
     }
 }
