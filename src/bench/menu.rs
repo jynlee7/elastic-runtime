@@ -26,8 +26,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    resize::{Chess, find_new_chess, poll, quit_running_chess, unix},
-    sys::{ExitWatch, process_start, signal},
+    resize::{Chess, Quit, find_new_chess, poll, quit_running_chess, unix},
+    sys::{process_start, signal},
 };
 use crate::gguf::testutil::model_like;
 use crate::launches::sys::list_pids;
@@ -42,8 +42,6 @@ const SETTLE: Duration = Duration::from_millis(1500);
 const STEP_LIMIT: Duration = Duration::from_secs(8);
 const START_LIMIT: Duration = Duration::from_secs(10);
 const STOP_LIMIT: Duration = Duration::from_secs(10);
-/// `Chess::quit` waits 5 s for the request, then kills Chess and waits up to 10 s for it to go.
-const EXIT_LIMIT: Duration = Duration::from_secs(15);
 const BETWEEN_RUNS: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(5);
 
@@ -441,17 +439,15 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
         thread::sleep(SETTLE);
     }
 
-    // `Chess::quit` reads its exit event only after `osascript` returns, so its time can come after
-    // the exit. A thread already blocked on the event stamps it when it wakes. A Chess that ignores
-    // the request for 5 s is killed, and that exit is the one shown.
-    let exit = ExitWatch::arm(pid)?;
-    let exited = thread::spawn(move || exit.wait(EXIT_LIMIT));
-    chess.quit()?;
-    let t_exit = exited
-        .join()
-        .map_err(|_| io::Error::other("the exit watch panicked"))??
-        .map(unix)
-        .ok_or_else(|| io::Error::other("Chess did not exit within 15 s of the quit request"))?;
+    // A Chess that ignores the request for 5 s is killed, and that exit is the one shown.
+    let t_exit = match chess.quit()? {
+        Quit::Exited(at) | Quit::Killed(Some(at)) => unix(at),
+        Quit::Killed(None) => {
+            return Err(io::Error::other(
+                "Chess did not exit within 15 s of the quit request",
+            ));
+        }
+    };
     let t_quit = wait_events(&events, |_, apps| {
         apps.iter()
             .find(|a| a.event == "quit" && a.pid == pid)

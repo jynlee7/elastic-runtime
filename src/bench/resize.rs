@@ -431,7 +431,10 @@ fn measure(
     stop_sampler.store(true, Ordering::Relaxed);
     let disk_after = process_disk_read(runtime.pid())?;
 
-    let t_exit = chess.quit()?.map(unix);
+    let t_exit = match chess.quit()? {
+        Quit::Exited(at) => Some(unix(at)),
+        Quit::Killed(_) => None,
+    };
     // The quit line, the grow and the end of the re-warm come after the swap window.
     let wait_for = |limit: Duration, done: &dyn Fn(&Events) -> bool| -> io::Result<()> {
         let deadline = Instant::now() + limit;
@@ -578,38 +581,71 @@ impl Chess {
         })
     }
 
-    /// Quits Chess with an Apple Event. Returns when it exited, or `None` if the request failed or
-    /// Chess was still running 5 s after the request started, in which case `osascript` and Chess
-    /// are killed. One deadline covers both, so a hung Apple Event cannot stall for its own
-    /// 120 s timeout.
-    pub(super) fn quit(self) -> io::Result<Option<SystemTime>> {
+    /// Quits Chess with an Apple Event. If the request fails, or Chess still runs 5 s after it
+    /// started, `osascript` and Chess are killed. One deadline covers both, so a hung Apple Event
+    /// cannot stall for its own 120 s timeout.
+    pub(super) fn quit(self) -> io::Result<Quit> {
         let mut request = Command::new("osascript");
         request.args(["-e", "tell application \"Chess\" to quit"]);
         self.quit_with(request)
     }
 
-    fn quit_with(mut self, mut request: Command) -> io::Result<Option<SystemTime>> {
+    fn quit_with(mut self, request: Command) -> io::Result<Quit> {
         let deadline = Instant::now() + QUIT_LIMIT;
-        let mut request = request.stdout(Stdio::null()).spawn()?;
-        let sent = loop {
-            if let Some(status) = request.try_wait()? {
-                break status.success();
+        let (pid, exit) = (self.pid, &self.exit);
+        let quit = thread::scope(|s| {
+            // Blocked on the exit before the request goes out, so the stamp is when Chess exited,
+            // not when `osascript` returned.
+            let exited = s.spawn(|| exit.wait(QUIT_LIMIT + STOP_LIMIT));
+            let sent = send(request, deadline);
+            let on_request = matches!(sent, Ok(true))
+                && poll(
+                    deadline.saturating_duration_since(Instant::now()),
+                    POLL,
+                    || exited.is_finished(),
+                )
+                .is_some();
+            if !on_request {
+                let _ = signal(pid, libc::SIGKILL);
             }
-            if Instant::now() >= deadline {
-                let _ = request.kill();
-                let _ = request.wait();
-                break false;
-            }
-            thread::sleep(POLL);
-        };
-        let exited = if sent {
-            self.exit
-                .wait(deadline.saturating_duration_since(Instant::now()))?
-        } else {
-            None
-        };
-        self.gone = exited.is_some();
-        Ok(exited)
+            let at = exited
+                .join()
+                .map_err(|_| io::Error::other("the exit watch panicked"))??;
+            sent?;
+            Ok(match at {
+                Some(at) if on_request => Quit::Exited(at),
+                at => Quit::Killed(at),
+            })
+        });
+        self.gone = matches!(quit, Ok(Quit::Exited(_) | Quit::Killed(Some(_))));
+        quit
+    }
+}
+
+/// How [`Chess::quit`] ended.
+#[derive(Debug)]
+pub(super) enum Quit {
+    /// Chess exited on the request, at this time.
+    Exited(SystemTime),
+    /// The request failed, or Chess still ran 5 s after it, so Chess was killed. The time is its
+    /// exit, or `None` if it still ran 15 s after the request.
+    Killed(Option<SystemTime>),
+}
+
+/// Runs the quit request until `deadline`. Returns whether it succeeded; one still running at the
+/// deadline is killed and counts as failed.
+fn send(mut request: Command, deadline: Instant) -> io::Result<bool> {
+    let mut request = request.stdout(Stdio::null()).spawn()?;
+    loop {
+        if let Some(status) = request.try_wait()? {
+            return Ok(status.success());
+        }
+        if Instant::now() >= deadline {
+            let _ = request.kill();
+            let _ = request.wait();
+            return Ok(false);
+        }
+        thread::sleep(POLL);
     }
 }
 
@@ -974,13 +1010,31 @@ mod tests {
         let mut request = Command::new("sh");
         request.args(["-c", &format!("kill {pid}; sleep 1")]);
         let start = SystemTime::now();
-        let exited = Chess::arm(pid).unwrap().quit_with(request).unwrap();
+        let quit = Chess::arm(pid).unwrap().quit_with(request).unwrap();
         child.wait().unwrap();
-        let after = exited.unwrap().duration_since(start).unwrap();
+        let Quit::Exited(at) = quit else {
+            panic!("{quit:?}")
+        };
+        let after = at.duration_since(start).unwrap();
         assert!(
             after < Duration::from_millis(500),
             "stamped {after:?} after the request"
         );
+    }
+
+    /// A failed request kills the process at once, and its exit still has a time.
+    #[test]
+    fn a_failed_quit_kills_and_stamps_the_exit() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id().cast_signed();
+        let start = Instant::now();
+        let quit = Chess::arm(pid)
+            .unwrap()
+            .quit_with(Command::new("false"))
+            .unwrap();
+        child.wait().unwrap();
+        assert!(matches!(quit, Quit::Killed(Some(_))), "{quit:?}");
+        assert!(start.elapsed() < QUIT_LIMIT, "{:?}", start.elapsed());
     }
 
     const FLOOR: Bytes = Bytes(256 * MIB);
