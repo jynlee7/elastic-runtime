@@ -522,20 +522,23 @@ pub(super) fn unix(t: SystemTime) -> f64 {
         .as_secs_f64()
 }
 
-/// Calls `done` every `every` until it holds or `limit` passes. Returns when it first held.
+/// Calls `done` every `every` until it holds or `limit` passes, and at least once. Returns when it
+/// first held.
 pub(super) fn poll(
     limit: Duration,
     every: Duration,
     mut done: impl FnMut() -> bool,
 ) -> Option<SystemTime> {
     let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
+    loop {
         if done() {
             return Some(SystemTime::now());
         }
+        if Instant::now() >= deadline {
+            return None;
+        }
         thread::sleep(every);
     }
-    None
 }
 
 fn is_chess(pid: i32) -> bool {
@@ -1035,6 +1038,13 @@ mod tests {
         child.wait().unwrap();
         assert!(matches!(quit, Quit::Killed(Some(_))), "{quit:?}");
         assert!(start.elapsed() < QUIT_LIMIT, "{:?}", start.elapsed());
+    }
+
+    /// A quit request can succeed just as its deadline passes, leaving no time to wait. Chess
+    /// that already exited by then still counts as exited.
+    #[test]
+    fn a_poll_with_no_time_left_sees_what_already_happened() {
+        assert!(poll(Duration::ZERO, POLL, || true).is_some());
     }
 
     const FLOOR: Bytes = Bytes(256 * MIB);
