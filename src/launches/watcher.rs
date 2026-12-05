@@ -1,7 +1,7 @@
 //! Poll the process list and report the foreground apps that start and stop running.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -103,14 +103,14 @@ pub fn watch(
     rules: GameRules,
     mut on_change: impl FnMut(AppsChanged) + Send + 'static,
 ) -> io::Result<Watcher> {
-    let mut seen = Procs::new();
+    let mut seen = Seen::default();
     let at = SystemTime::now();
     update(
         &mut seen,
         sys::list_pids()?,
         Instant::now(),
         read_path,
-        |pid, exe| app(pid, exe, &rules, || parent(pid)),
+        |pid, exe| app(pid, exe, &rules),
         sys::is_registered_app,
         at,
     );
@@ -135,7 +135,7 @@ pub fn watch(
                         pids,
                         Instant::now(),
                         read_path,
-                        |pid, exe| app(pid, exe, &rules, || parent(pid)),
+                        |pid, exe| app(pid, exe, &rules),
                         sys::is_registered_app,
                         at,
                     );
@@ -179,66 +179,54 @@ enum Role {
     /// reported. Rechecked on every scan for as long as it runs, since an app registers when it
     /// checks in, which took 3.9 s for a cold Blender exec'd directly; a command-line tool such as
     /// `python3` re-execing into `Python.app` never does.
-    ///
-    /// Also a binary a bundle's script ran whose parent runs from the same bundle, while neither
-    /// is registered; see [`settle`].
-    Unregistered(Candidate),
-    /// A foreground app, reported when it launches and quits.
+    Unregistered(App),
+    /// A registered process of a foreground app's bundle. The bundle's launch and quit are
+    /// reported from these; see [`by_bundle`].
     App(App),
-}
-
-/// A process that may be its bundle's launch.
-#[derive(Clone)]
-struct Candidate {
-    app: App,
-    /// The parent pid, if the bundle's main executable is a `#!` script and the parent runs from
-    /// the same bundle's `Contents/`.
-    under: Option<libc::pid_t>,
 }
 
 /// Running processes by pid. A pid whose path can't be read (it exited, or isn't ours to
 /// inspect) is left out, so the next scan tries it again.
 type Procs = HashMap<libc::pid_t, Proc>;
 
+/// Running foreground apps by bundle path: the app reported at launch, and how many of the
+/// bundle's pids are [`Role::App`] now.
+type Apps = HashMap<PathBuf, (App, usize)>;
+
+#[derive(Default)]
+struct Seen {
+    procs: Procs,
+    apps: Apps,
+}
+
 fn read_path(pid: libc::pid_t) -> Option<PathBuf> {
     sys::pid_path(pid).ok()
 }
 
-/// The pid and executable of `pid`'s parent.
-fn parent(pid: libc::pid_t) -> Option<(libc::pid_t, PathBuf)> {
-    let ppid = sys::parent_pid(pid)?;
-    Some((ppid, read_path(ppid)?))
-}
-
-fn running(seen: &Procs) -> Vec<App> {
-    let mut apps: Vec<App> = seen
-        .values()
-        .filter_map(|proc| match &proc.role {
-            Role::App(app) => Some(app.clone()),
-            Role::Other | Role::Unregistered(_) => None,
-        })
-        .collect();
+fn running(seen: &Seen) -> Vec<App> {
+    let mut apps: Vec<App> = seen.apps.values().map(|(app, _)| app.clone()).collect();
     apps.sort_unstable_by_key(|app| app.pid);
     apps
 }
 
-/// Update `seen` to the running `pids` at `now` and return the launches and quits, stamped `at`.
-/// Quits of pids that left the list come first, then each pid in order: the quit of an app it
-/// stopped being, then the launch of the app it became. `read` is called only for pids first
-/// seen within [`EXEC_WINDOW`]; `resolve` for each new or changed path. A resolved candidate is
-/// settled by [`settle`] on each scan until it is a launch or a helper, with no time limit.
-/// Beyond new or changed paths, `registered` is called only for those held-back pids, so a scan
-/// costs one or two lookups (about 2 µs each) per held-back pid still running.
+/// Update `seen` to the running `pids` at `now` and return the launches and quits of bundles,
+/// stamped `at`, as [`by_bundle`] folds them from the pids' changes. Quits of pids that left the
+/// list come first, then each pid in order: the quit of an app it stopped being, then the launch
+/// of the app it became. `read` is called only for pids first seen within [`EXEC_WINDOW`];
+/// `resolve` for each new or changed path. A resolved app's pid counts once `registered` says
+/// LaunchServices knows it, checked on each scan until it does, with no time limit. Beyond new or
+/// changed paths, `registered` is called only for those held-back pids, so a scan costs one
+/// lookup (about 2 µs) per held-back pid still running.
 ///
 /// Comparing paths, not just pids, matters because launchd starts an app as `xpcproxy` and
 /// then execs the app's executable in the same pid about 40 ms later. A scan that lands in
 /// that window sees the pid before it is the app.
 fn update(
-    seen: &mut Procs,
+    Seen { procs: seen, apps }: &mut Seen,
     mut pids: Vec<libc::pid_t>,
     now: Instant,
     mut read: impl FnMut(libc::pid_t) -> Option<PathBuf>,
-    mut resolve: impl FnMut(libc::pid_t, &Path) -> Option<Candidate>,
+    mut resolve: impl FnMut(libc::pid_t, &Path) -> Option<App>,
     mut registered: impl FnMut(libc::pid_t) -> bool,
     at: SystemTime,
 ) -> Vec<AppEvent> {
@@ -279,13 +267,17 @@ fn update(
         {
             events.push(AppEvent::Quit { at, app });
         }
-        let role = resolve(pid, &exe).map_or(Role::Other, |c| settle(c, pid, &mut registered));
-        if let Role::App(app) = &role {
-            events.push(AppEvent::Launch {
-                at,
-                app: app.clone(),
-            });
-        }
+        let role = match resolve(pid, &exe) {
+            None => Role::Other,
+            Some(app) if registered(pid) => {
+                events.push(AppEvent::Launch {
+                    at,
+                    app: app.clone(),
+                });
+                Role::App(app)
+            }
+            Some(app) => Role::Unregistered(app),
+        };
         seen.insert(
             pid,
             Proc {
@@ -295,94 +287,98 @@ fn update(
             },
         );
     }
-    events
+    by_bundle(apps, events, at)
 }
 
-/// The launch of the app `proc` holds back, if [`settle`] now makes it one.
+/// Fold the launches and quits of pids into those of the bundles they run, updating `apps`. A
+/// bundle launches when its first registered pid appears and quits when its last one exits, so
+/// a launcher that exits while its game runs, or a crash handler the game spawns, is not a
+/// launch or quit of its own. Which process started which does not matter. The app reported is
+/// the first pid's, at launch and at quit. Quits come before launches.
+fn by_bundle(apps: &mut Apps, events: Vec<AppEvent>, at: SystemTime) -> Vec<AppEvent> {
+    // Each bundle a pid changed in, and whether it was running before this scan.
+    let mut touched: Vec<(PathBuf, bool)> = Vec::new();
+    for event in events {
+        let (AppEvent::Launch { app, .. } | AppEvent::Quit { app, .. }) = &event;
+        if !touched.iter().any(|(path, _)| *path == app.path) {
+            touched.push((app.path.clone(), apps.contains_key(&app.path)));
+        }
+        match event {
+            AppEvent::Launch { app, .. } => apps.entry(app.path.clone()).or_insert((app, 0)).1 += 1,
+            AppEvent::Quit { app, .. } => {
+                if let Entry::Occupied(mut running) = apps.entry(app.path) {
+                    running.get_mut().1 -= 1;
+                }
+            }
+        }
+    }
+    let (mut quits, mut launches) = (Vec::new(), Vec::new());
+    for (path, was_running) in touched {
+        let Entry::Occupied(running) = apps.entry(path) else {
+            continue;
+        };
+        match (was_running, running.get().1) {
+            (true, 0) => quits.push(AppEvent::Quit {
+                at,
+                app: running.remove().0,
+            }),
+            (false, 0) => {
+                running.remove();
+            }
+            (false, _) => launches.push(AppEvent::Launch {
+                at,
+                app: running.get().0.clone(),
+            }),
+            (true, _) => {}
+        }
+    }
+    quits.extend(launches);
+    quits
+}
+
+/// The launch of the app `proc` holds back, if LaunchServices has now registered `pid`.
 fn promote(
     proc: &mut Proc,
     pid: libc::pid_t,
-    mut registered: impl FnMut(libc::pid_t) -> bool,
+    registered: impl FnOnce(libc::pid_t) -> bool,
     at: SystemTime,
 ) -> Option<AppEvent> {
-    let Role::Unregistered(candidate) = &proc.role else {
+    let Role::Unregistered(app) = &proc.role else {
         return None;
     };
-    proc.role = settle(candidate.clone(), pid, &mut registered);
-    let Role::App(app) = &proc.role else {
+    if !registered(pid) {
         return None;
-    };
-    Some(AppEvent::Launch {
-        at,
-        app: app.clone(),
-    })
-}
-
-/// What `candidate` at `pid` is now. A helper if LaunchServices registered the parent it runs
-/// under, since that parent is the bundle's app. Otherwise the launch once `pid` is registered:
-/// a parent that never registers, such as a native launcher between the script and the game,
-/// or one that exits, leaves the decision to `pid`.
-fn settle(
-    candidate: Candidate,
-    pid: libc::pid_t,
-    registered: &mut impl FnMut(libc::pid_t) -> bool,
-) -> Role {
-    if candidate.under.is_some_and(&mut *registered) {
-        Role::Other
-    } else if registered(pid) {
-        Role::App(candidate.app)
-    } else {
-        Role::Unregistered(candidate)
     }
+    let app = app.clone();
+    proc.role = Role::App(app.clone());
+    Some(AppEvent::Launch { at, app })
 }
 
 /// The app `pid` is running at `exe`, if `exe` is the main executable of a foreground app.
-/// `parent` reads the pid and executable of `pid`'s parent, which matters only for a binary a
-/// script ran; see [`Candidate::under`].
 ///
-/// Every other executable in the bundle is skipped, so one launch is one event: nested helper
-/// apps (`Game.app/Contents/Frameworks/Helper.app/...`) and siblings of the main executable
-/// in `Contents/MacOS`, such as a launcher's crash handler.
-fn app(
-    pid: libc::pid_t,
-    exe: &Path,
-    rules: &GameRules,
-    parent: impl FnOnce() -> Option<(libc::pid_t, PathBuf)>,
-) -> Option<Candidate> {
+/// Every other executable in the bundle is skipped: nested helper apps
+/// (`Game.app/Contents/Frameworks/Helper.app/...`) and siblings of the main executable in
+/// `Contents/MacOS`, such as a launcher's crash handler.
+fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
     let path = enclosing_app(exe)?;
     let bundle = BundleInfo::read(&path).ok()?;
-    if bundle.background_only {
+    if bundle.background_only || !runs_main_executable(exe, &path, &bundle.executable) {
         return None;
     }
-    let under = match runs_main_executable(exe, &path, &bundle.executable)? {
-        Runs::Main => None,
-        Runs::FromScript => parent()
-            .filter(|(_, exe)| in_contents(exe, &path))
-            .map(|(ppid, _)| ppid),
-    };
     let name = bundle
         .name
         .or_else(|| Some(path.file_stem()?.to_string_lossy().into_owned()))?;
-    let app = App {
+    Some(App {
         pid,
         is_game: rules.is_game(bundle.category.as_ref(), bundle.bundle_id.as_deref()),
         bundle_id: bundle.bundle_id,
         name,
         path,
         category: bundle.category,
-    };
-    Some(Candidate { app, under })
+    })
 }
 
-/// How a process runs its bundle's main executable.
-enum Runs {
-    /// It is the main executable.
-    Main,
-    /// The main executable is a `#!` script, and this is a binary from the bundle that it ran.
-    FromScript,
-}
-
-/// How a process at `exe` runs what launching the bundle at `bundle` runs, if it does.
+/// Whether a process at `exe` is what launching the bundle at `bundle` runs.
 ///
 /// The kernel reports the file it executed, which is not always `main` as spelled in
 /// `Info.plist`. If `main` is a symlink, it reports the target. `CFBundleExecutable` may differ
@@ -390,26 +386,21 @@ enum Runs {
 ///
 /// If `main` is a `#!` script, the process is the interpreter until the script execs the real
 /// binary, which can be any file in the bundle. Accept any executable in `Contents/` outside a
-/// nested `.app`. A helper the game spawns from the bundle, such as a `crash_handler` next to
-/// it, is accepted too; [`settle`] tells the two apart by their parents. A script launcher that
-/// starts two unrelated binaries reports two launches.
-fn runs_main_executable(exe: &Path, bundle: &Path, main: &Path) -> Option<Runs> {
+/// nested `.app`. The game, a launcher in front of it, and a helper it spawns all match, and
+/// [`by_bundle`] reports them as one launch.
+fn runs_main_executable(exe: &Path, bundle: &Path, main: &Path) -> bool {
     use std::{fs, io::Read, os::unix::fs::MetadataExt};
     let inode = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
     let main_inode = inode(main);
     if main_inode.is_some() && inode(exe) == main_inode {
-        return Some(Runs::Main);
+        return true;
     }
     let mut magic = [0u8; 2];
-    fs::File::open(main)
-        .and_then(|mut f| f.read_exact(&mut magic))
-        .ok()?;
-    (&magic == b"#!" && in_contents(exe, bundle)).then_some(Runs::FromScript)
-}
-
-/// Whether `exe` is in the `Contents/` of the bundle at `bundle`, outside a nested `.app`.
-fn in_contents(exe: &Path, bundle: &Path) -> bool {
-    let (Ok(exe), Ok(bundle)) = (std::fs::canonicalize(exe), std::fs::canonicalize(bundle)) else {
+    let is_script = fs::File::open(main).and_then(|mut f| f.read_exact(&mut magic));
+    if is_script.is_err() || &magic != b"#!" {
+        return false;
+    }
+    let (Ok(exe), Ok(bundle)) = (fs::canonicalize(exe), fs::canonicalize(bundle)) else {
         return false;
     };
     exe.strip_prefix(bundle.join("Contents"))
@@ -430,23 +421,20 @@ mod tests {
 
     /// Scans over a fake process table, starting at `start` with nothing seen.
     struct Scans {
-        seen: Procs,
+        seen: Seen,
         start: Instant,
         reads: usize,
         /// Pids LaunchServices has not registered. Every other pid is registered.
         unregistered: Vec<libc::pid_t>,
-        /// `(pid, parent pid)` pairs. A pid not listed has no readable parent.
-        parents: Vec<(libc::pid_t, libc::pid_t)>,
     }
 
     impl Scans {
         fn new() -> Self {
             Self {
-                seen: Procs::new(),
+                seen: Seen::default(),
                 start: Instant::now(),
                 reads: 0,
                 unregistered: Vec::new(),
-                parents: Vec::new(),
             }
         }
 
@@ -465,15 +453,7 @@ mod tests {
                 Some(PathBuf::from(exe))
             };
             let rules = GameRules::default();
-            let parents = &self.parents;
-            let resolve = |pid, exe: &Path| {
-                let parent = || {
-                    let &(_, ppid) = parents.iter().find(|&&(p, _)| p == pid)?;
-                    let exe = procs.iter().find(|&&(p, _)| p == ppid)?.1?;
-                    Some((ppid, PathBuf::from(exe)))
-                };
-                app(pid, exe, &rules, parent)
-            };
+            let resolve = |pid, exe: &Path| app(pid, exe, &rules);
             let unregistered = &self.unregistered;
             let registered = |pid| !unregistered.contains(&pid);
             let at = SystemTime::now();
@@ -655,7 +635,6 @@ mod tests {
         let (bundle, game, helper) = script_bundle_with_helper("script-helper");
         let (game, helper) = ((9, Some(game.as_str())), (10, Some(helper.as_str())));
         let mut scans = Scans::new();
-        scans.parents = vec![(9, 1), (10, 9)];
         let events = [
             scans.events(0, &[(1, Some("/sbin/launchd")), game]),
             scans.events(100, &[(1, Some("/sbin/launchd")), game, helper]),
@@ -680,7 +659,6 @@ mod tests {
         let (bundle, game, helper) = script_bundle_with_helper("script-helper-early");
         let (game, helper) = ((9, Some(game.as_str())), (10, Some(helper.as_str())));
         let mut scans = Scans::new();
-        scans.parents = vec![(9, 1), (10, 9)];
         scans.unregistered = vec![9, 10];
         let early = [scans.events(0, &[]), scans.events(100, &[game, helper])];
         scans.unregistered.clear();
@@ -695,7 +673,6 @@ mod tests {
     fn binary_run_by_a_script_main_executable_without_exec_matches() {
         let (bundle, game, _) = script_bundle_with_helper("script-no-exec");
         let mut scans = Scans::new();
-        scans.parents = vec![(8, 1), (9, 8)];
         let found = scans.at(0, &[(8, Some("/bin/sh")), (9, Some(game.as_str()))]);
         std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
         assert_eq!(found, vec![(9, "test.game".to_owned())]);
@@ -722,7 +699,6 @@ mod tests {
         let (bundle, procs) = bundled_launcher("launcher-unregistered");
         let [sh, launcher, game] = procs.each_ref().map(|(p, e)| (*p, e.as_deref()));
         let mut scans = Scans::new();
-        scans.parents = vec![(8, 1), (9, 8), (10, 9)];
         scans.unregistered = vec![8, 9];
         let events = [
             scans.events(0, &[]),
@@ -750,7 +726,6 @@ mod tests {
         let (bundle, procs) = bundled_launcher("launcher-exits");
         let [sh, launcher, game] = procs.each_ref().map(|(p, e)| (*p, e.as_deref()));
         let mut scans = Scans::new();
-        scans.parents = vec![(8, 1), (9, 8), (10, 9)];
         scans.unregistered = vec![8, 9, 10];
         let early = [
             scans.events(0, &[]),
@@ -769,7 +744,6 @@ mod tests {
         let (bundle, procs) = bundled_launcher("launcher-registered-exits");
         let [sh, launcher, game] = procs.each_ref().map(|(p, e)| (*p, e.as_deref()));
         let mut scans = Scans::new();
-        scans.parents = vec![(8, 1), (9, 8), (10, 9)];
         scans.unregistered = vec![8];
         let events = [
             scans.events(0, &[]),
@@ -784,6 +758,35 @@ mod tests {
         assert_eq!(events, [vec![], vec![("launch", 9, id())], vec![], vec![]]);
         assert_eq!(running, [(9, id())]);
         assert_eq!(quit, [("quit", 9, id())]);
+    }
+
+    #[test]
+    fn launcher_exiting_in_the_scan_its_game_registers_is_one_launch() {
+        let (bundle, procs) = bundled_launcher("launcher-handoff");
+        let [_, launcher, game] = procs.each_ref().map(|(p, e)| (*p, e.as_deref()));
+        let mut scans = Scans::new();
+        scans.unregistered = vec![10];
+        let early = [scans.events(0, &[]), scans.events(100, &[launcher, game])];
+        scans.unregistered.clear();
+        let handoff = scans.events(200, &[game]);
+        let quit = scans.events(300, &[]);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        let id = || "test.game".to_owned();
+        assert_eq!(early, [vec![], vec![("launch", 9, id())]]);
+        assert_eq!(handoff, []);
+        assert_eq!(quit, [("quit", 9, id())]);
+    }
+
+    #[test]
+    fn two_copies_of_one_bundle_are_one_launch_until_both_quit() {
+        let mut scans = Scans::new();
+        scans.events(0, &[]);
+        assert_eq!(scans.at(100, &[(7, Some(CHESS))]), chess(7));
+        assert_eq!(scans.at(200, &[(7, Some(CHESS)), (8, Some(CHESS))]), []);
+        assert_eq!(scans.events(300, &[(8, Some(CHESS))]), []);
+        assert_eq!(scans.running(), chess(7));
+        let quit = scans.events(400, &[]);
+        assert_eq!(quit, [("quit", 7, "com.apple.Chess".to_owned())]);
     }
 
     #[test]
@@ -914,23 +917,16 @@ mod tests {
     #[test]
     fn extra_bundle_ids_make_a_game() {
         let exe = Path::new(CALCULATOR);
-        assert!(
-            !app(1, exe, &GameRules::default(), || None)
-                .unwrap()
-                .app
-                .is_game
-        );
+        assert!(!app(1, exe, &GameRules::default()).unwrap().is_game);
         let rules = GameRules {
             extra: vec!["com.apple.calculator".into()],
         };
-        assert!(app(1, exe, &rules, || None).unwrap().app.is_game);
+        assert!(app(1, exe, &rules).unwrap().is_game);
     }
 
     #[test]
     fn events_serialize_with_a_tag_and_flat_app_fields() {
-        let app = app(7, Path::new(CHESS), &GameRules::default(), || None)
-            .unwrap()
-            .app;
+        let app = app(7, Path::new(CHESS), &GameRules::default()).unwrap();
         let event = AppEvent::Quit {
             at: UNIX_EPOCH + Duration::from_millis(1500),
             app,
