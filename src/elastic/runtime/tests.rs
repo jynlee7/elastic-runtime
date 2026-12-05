@@ -318,3 +318,54 @@ fn a_failed_games_save_is_published_until_a_save_succeeds() {
     assert!(blocker.path().join("games.json").exists());
     fs::remove_dir_all(blocker.path()).unwrap();
 }
+
+#[test]
+fn a_model_file_truncated_under_the_runtime_stops_it_with_an_error_naming_the_file() {
+    let model = model();
+    // SAFETY: this test breaks the contract on purpose, but only after the warm pass ends and
+    // with no hold client, so nothing reads through the mapping once the file is cut.
+    let loader = unsafe { Loader::open(model.path(), Budget(FULL), Box::new(Lru::new())) }.unwrap();
+    let events = TempFile::with_bytes(b"").unwrap();
+    let mut log = EventLog::create(Some(events.path()), model.path()).unwrap();
+    let (_tx, inputs) = mpsc::channel();
+    let (stop, options) = (AtomicBool::new(false), options(false));
+    let publisher = Publisher::default();
+    let (loader, stop, options, publisher) = (&loader, &stop, &options, &publisher);
+    thread::scope(|scope| {
+        let runtime = scope.spawn(move || run(loader, options, &inputs, &mut log, publisher, stop));
+        let start = Instant::now();
+        while !states(&lines(events.path()))
+            .iter()
+            .any(|s| s["warming"] == false && s["charged"].as_u64() > Some(0))
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "the warm pass never ended"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .open(model.path())
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+        let cut = Instant::now();
+        while !runtime.is_finished() && cut.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        let took = cut.elapsed();
+        stop.store(true, Relaxed);
+        let error = runtime
+            .join()
+            .unwrap()
+            .expect_err("the runtime ran on over a cut file");
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        let message = error.to_string();
+        assert!(
+            message.contains(&model.path().display().to_string()),
+            "{message}"
+        );
+        assert!(message.contains("changed since open"), "{message}");
+    });
+}
