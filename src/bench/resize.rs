@@ -582,12 +582,15 @@ impl Chess {
     /// Chess was still running 5 s after the request started, in which case `osascript` and Chess
     /// are killed. One deadline covers both, so a hung Apple Event cannot stall for its own
     /// 120 s timeout.
-    pub(super) fn quit(mut self) -> io::Result<Option<SystemTime>> {
+    pub(super) fn quit(self) -> io::Result<Option<SystemTime>> {
+        let mut request = Command::new("osascript");
+        request.args(["-e", "tell application \"Chess\" to quit"]);
+        self.quit_with(request)
+    }
+
+    fn quit_with(mut self, mut request: Command) -> io::Result<Option<SystemTime>> {
         let deadline = Instant::now() + QUIT_LIMIT;
-        let mut request = Command::new("osascript")
-            .args(["-e", "tell application \"Chess\" to quit"])
-            .stdout(Stdio::null())
-            .spawn()?;
+        let mut request = request.stdout(Stdio::null()).spawn()?;
         let sent = loop {
             if let Some(status) = request.try_wait()? {
                 break status.success();
@@ -961,6 +964,24 @@ mod tests {
         },
         launches::{App, AppEvent},
     };
+
+    /// The request kills the process, then takes a second to return, as `osascript` can when Chess
+    /// exits before the Apple Event's reply. The exit is stamped when it happens, not on return.
+    #[test]
+    fn a_quit_stamps_the_exit_before_the_request_returns() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id().cast_signed();
+        let mut request = Command::new("sh");
+        request.args(["-c", &format!("kill {pid}; sleep 1")]);
+        let start = SystemTime::now();
+        let exited = Chess::arm(pid).unwrap().quit_with(request).unwrap();
+        child.wait().unwrap();
+        let after = exited.unwrap().duration_since(start).unwrap();
+        assert!(
+            after < Duration::from_millis(500),
+            "stamped {after:?} after the request"
+        );
+    }
 
     const FLOOR: Bytes = Bytes(256 * MIB);
     const FULL: Bytes = Bytes(5120 * MIB);
