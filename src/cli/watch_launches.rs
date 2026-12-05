@@ -1,6 +1,5 @@
 use std::{
     error::Error,
-    io::{self, ErrorKind, Write},
     sync::mpsc,
 };
 
@@ -17,11 +16,7 @@ pub fn run(_: Args) -> Result<(), Box<dyn Error>> {
     })?;
     for change in changes {
         for event in change.events {
-            match writeln!(io::stdout(), "{}", serde_json::to_string(&event)?) {
-                // The reader went away (`| head`); stop quietly.
-                Err(e) if e.kind() == ErrorKind::BrokenPipe => return Ok(()),
-                other => other?,
-            }
+            super::println(serde_json::to_string(&event)?)?;
         }
     }
     Err("launch watcher stopped unexpectedly".into())

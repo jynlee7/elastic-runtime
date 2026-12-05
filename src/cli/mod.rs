@@ -24,6 +24,33 @@ macro_rules! subcommands {
     };
 }
 
+/// Stdout's reader went away, as in `elastic stats --watch 100 | head`. `main` exits 0 on it.
+#[derive(Debug)]
+pub struct ReaderGone;
+
+impl std::fmt::Display for ReaderGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("stdout closed")
+    }
+}
+
+impl std::error::Error for ReaderGone {}
+
+/// Write `text` and a newline to stdout. A closed reader is [`ReaderGone`], so a loop that
+/// prints stops at its `?`.
+fn println(text: impl std::fmt::Display) -> Result<(), Box<dyn std::error::Error>> {
+    print(format_args!("{text}\n"))
+}
+
+/// Write `text` to stdout, as [`println`] does without the newline.
+fn print(text: impl std::fmt::Display) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{ErrorKind, Write};
+    match write!(std::io::stdout(), "{text}") {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Err(ReaderGone.into()),
+        other => Ok(other?),
+    }
+}
+
 /// Open the model at `path` under `budget`, with an error that names the path.
 fn open_model(
     path: &std::path::Path,

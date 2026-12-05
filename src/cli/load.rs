@@ -1,6 +1,5 @@
 use std::{
     error::Error,
-    io::{self, ErrorKind, Write},
     path::PathBuf,
     time::Instant,
 };
@@ -60,9 +59,5 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         max_charged,
         resident: loader.resident_bytes()?,
     };
-    match writeln!(io::stdout(), "{}", serde_json::to_string(&report)?) {
-        // The reader went away (`| head`); stop quietly.
-        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
-        other => Ok(other?),
-    }
+    super::println(serde_json::to_string(&report)?)
 }

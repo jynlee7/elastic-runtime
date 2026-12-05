@@ -1,6 +1,6 @@
 use std::{
     error::Error,
-    io::{self, ErrorKind, Write},
+    io::{self, ErrorKind},
     thread,
     time::Duration,
 };
@@ -35,11 +35,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
             system: SystemMemory::read()?,
             footprint,
         };
-        match writeln!(io::stdout(), "{}", serde_json::to_string(&report)?) {
-            // The reader went away (`| head`); stop quietly.
-            Err(e) if e.kind() == ErrorKind::BrokenPipe => return Ok(()),
-            other => other?,
-        }
+        super::println(serde_json::to_string(&report)?)?;
         let Some(ms) = args.watch else {
             return Ok(());
         };

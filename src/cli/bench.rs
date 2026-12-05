@@ -1,7 +1,7 @@
 use std::{
     error::Error,
     fs,
-    io::{self, Write},
+    io,
     path::PathBuf,
     time::Duration,
 };
@@ -276,7 +276,7 @@ fn run_release(args: ReleaseArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
-    writeln!(io::stdout(), "{}", report.to_markdown())?;
+    super::println(report.to_markdown())?;
     Ok(())
 }
 
@@ -348,7 +348,7 @@ fn run_warm(args: WarmArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
-    writeln!(io::stdout(), "{}", report.to_markdown())?;
+    super::println(report.to_markdown())?;
     Ok(())
 }
 
@@ -387,7 +387,7 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
-    writeln!(io::stdout(), "{}", report.to_markdown())?;
+    super::println(report.to_markdown())?;
     if report.holds {
         Ok(())
     } else {
@@ -457,7 +457,7 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, json)?;
     }
-    writeln!(io::stdout(), "{markdown}")?;
+    super::println(markdown)?;
     if holds {
         Ok(())
     } else {
@@ -466,14 +466,14 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
 }
 fn run_prefetch(args: PrefetchArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.dump_index {
-        write!(io::stdout(), "{}", prefetch::dump_index(&path)?)?;
+        super::print(prefetch::dump_index(&path)?)?;
         return Ok(());
     }
     let rows = prefetch::run(prefetch::HELD_OUT, || Box::new(ReuseInterval::new()));
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&rows)?)?;
     }
-    write!(io::stdout(), "{}", prefetch::to_markdown(&rows))?;
+    super::print(prefetch::to_markdown(&rows))?;
     let failed = prefetch::check(&rows).len();
     if failed == 0 {
         Ok(())
@@ -484,7 +484,7 @@ fn run_prefetch(args: PrefetchArgs) -> Result<(), Box<dyn Error>> {
 
 fn run_synth(args: SynthArgs) -> Result<(), Box<dyn Error>> {
     let report = synth::run(&args.out, args.size)?;
-    writeln!(io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
+    super::println(serde_json::to_string_pretty(&report)?)?;
     Ok(())
 }
 
@@ -522,7 +522,7 @@ fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
-    writeln!(io::stdout(), "{}", report.to_markdown())?;
+    super::println(report.to_markdown())?;
     match report.verdict {
         pair::Verdict::Pass => Ok(()),
         verdict => Err(format!("verdict {verdict:?}; see the table").into()),
@@ -576,7 +576,7 @@ fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
-    writeln!(io::stdout(), "{}", report.to_markdown())?;
+    super::println(report.to_markdown())?;
     match report.verdict {
         pair::Verdict::Pass => Ok(()),
         verdict => Err(format!("verdict {verdict:?}; see the table").into()),
@@ -625,7 +625,7 @@ fn run_menu(args: MenuArgs) -> Result<(), Box<dyn Error>> {
     if let Some(path) = args.json {
         fs::write(path, serde_json::to_string_pretty(&report)?)?;
     }
-    writeln!(io::stdout(), "{}", report.to_markdown())?;
+    super::println(report.to_markdown())?;
     if report.pass {
         Ok(())
     } else {

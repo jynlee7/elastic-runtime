@@ -1,6 +1,5 @@
 use std::{
     error::Error,
-    io::{self, ErrorKind, Write},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -43,10 +42,6 @@ pub fn run(Args {}: Args) -> Result<(), Box<dyn Error>> {
             level,
             system,
         };
-        match writeln!(io::stdout(), "{}", serde_json::to_string(&line)?) {
-            // The reader went away (`| head`); stop quietly.
-            Err(e) if e.kind() == ErrorKind::BrokenPipe => return Ok(()),
-            other => other?,
-        }
+        super::println(serde_json::to_string(&line)?)?;
     }
 }
