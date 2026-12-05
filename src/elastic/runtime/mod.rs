@@ -63,7 +63,8 @@ pub struct Options {
 
 /// Runs until `stop` is set or `inputs` disconnects, stops the hold client and the warmer, then
 /// writes the final state and hold lines. Each state line goes to `log` and to `publisher`.
-/// The loader must already be open with budget `options.config.full`.
+/// The loader must already be open with budget `options.config.full`. Fails within one refresh if
+/// the model file's size or modification time changes, and then writes no final lines.
 pub fn run(
     loader: &Loader,
     options: &Options,
@@ -149,6 +150,8 @@ impl Control<'_> {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             if refreshed.elapsed() >= REFRESH {
+                // A file cut or rewritten under the mapping can fault the next read, so stop.
+                self.loader.check_file()?;
                 self.write_state(false)?;
                 refreshed = Instant::now();
             }
