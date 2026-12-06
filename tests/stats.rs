@@ -1,6 +1,12 @@
-use std::process::Command;
+use std::{
+    process::Command,
+    time::{Duration, Instant},
+};
 
-use elastic::stats::{Bytes, PressureLevel, SystemMemory, self_footprint};
+use elastic::{
+    bench::release::word,
+    stats::{Bytes, PressureLevel, SystemMemory, self_footprint},
+};
 
 /// One `vm_stat` run, as page counts keyed by label.
 fn vm_stat() -> Vec<(String, u64)> {
@@ -162,4 +168,93 @@ fn self_footprint_tracks_touched_memory() {
         (0.9..1.2).contains(&(grew / SIZE as f64)),
         "footprint grew {grew} bytes for {SIZE} touched"
     );
+}
+
+/// Reads `SystemMemory` more often than one rate-limit window serves live (at most 10), so the
+/// next `host_statistics64` read in this window returns the cached snapshot.
+fn spend_rate_limit_window() {
+    for _ in 0..12 {
+        SystemMemory::read().unwrap();
+    }
+}
+
+/// Pages of `len` bytes at `addr` that `mincore` reports resident, in bytes.
+fn resident_bytes(addr: *mut libc::c_void, len: usize, page_size: u64) -> u64 {
+    let mut flags = vec![0 as libc::c_char; len.div_ceil(page_size as usize)];
+    // SAFETY: `addr..addr + len` is one live mapping and `flags` has one entry per page of it.
+    assert_eq!(unsafe { libc::mincore(addr, len, flags.as_mut_ptr()) }, 0);
+    let pages = flags
+        .iter()
+        .filter(|&&f| f & libc::MINCORE_INCORE as libc::c_char != 0)
+        .count();
+    pages as u64 * page_size
+}
+
+/// Issue #55: with the window spent, `free` must still be live. The test maps 512 MiB, fills it,
+/// spends the window, unmaps it, and requires `free` to rise by at least half the resident part
+/// within 100 ms. Only reads whose `host_statistics64` counters still equal the pre-unmap read
+/// count: a read from a fresh window would let a `host_statistics64` free count see the pages
+/// too. Other processes can take freed pages first, so a miss is retried.
+#[test]
+fn free_pages_stay_live_after_rate_limit_window_is_spent() {
+    let _serial = MEMORY_CHURN.lock().unwrap_or_else(|e| e.into_inner());
+    const SIZE: usize = 512 << 20;
+    let host = |m: &SystemMemory| (m.active, m.inactive, m.wired, m.compressor);
+    let mut misses = Vec::new();
+    for attempt in 0..3 {
+        // SAFETY: a fresh anonymous private mapping, checked against MAP_FAILED.
+        let region = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                SIZE,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_ANON | libc::MAP_PRIVATE,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(region, libc::MAP_FAILED);
+        // SAFETY: `region` is SIZE writable, page-aligned bytes that nothing else references.
+        let words = unsafe { std::slice::from_raw_parts_mut(region.cast::<u64>(), SIZE / 8) };
+        // Incompressible, non-zero words, so the compressor cannot shrink or free the pages.
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = word(attempt, i as u64);
+        }
+        std::hint::black_box(&words);
+
+        spend_rate_limit_window();
+        let before = SystemMemory::read().unwrap();
+        let resident = resident_bytes(region, SIZE, before.page_size.0);
+        // SAFETY: unmaps exactly the region mapped above; `words` is not used after this.
+        assert_eq!(unsafe { libc::munmap(region, SIZE) }, 0);
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let mut rise = 0;
+        while Instant::now() < deadline {
+            let now = SystemMemory::read().unwrap();
+            if host(&now) == host(&before) {
+                rise = rise.max(now.free.0.saturating_sub(before.free.0) * now.page_size.0);
+            }
+        }
+        if resident >= (SIZE / 2) as u64 && rise >= resident / 2 {
+            return;
+        }
+        misses.push(format!(
+            "rose {} of {} MiB resident",
+            rise >> 20,
+            resident >> 20
+        ));
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    panic!("free did not rise within 100 ms of freeing 512 MiB: {misses:?}");
+}
+
+/// Issue #55: once the window is spent, `host_statistics64` repeats its last snapshot, and
+/// `SystemMemory` must say so. 30 reads in a row span at most two windows, one of them gets at
+/// least 15, and a window serves at most 10 live, so some read here repeats the one before it.
+#[test]
+fn repeated_snapshot_is_marked_cached() {
+    let cached = (0..30)
+        .filter(|_| SystemMemory::read().unwrap().cached)
+        .count();
+    assert!(cached > 0, "no read of 30 was marked cached");
 }
