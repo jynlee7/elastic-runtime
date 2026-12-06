@@ -100,9 +100,13 @@ final class RuntimeStateTests: XCTestCase {
         ]
         for (json, text) in cases {
             let cause = try JSONDecoder().decode(RuntimeState.Cause.self, from: Data(json.utf8))
-            XCTAssertEqual(cause.menuText, text)
+            XCTAssertEqual(RuntimeState.Resize(at: 0, from: 6 << 30, to: 2 << 30, cause: cause).menuText, text)
         }
-        XCTAssertThrowsError(try JSONDecoder().decode(RuntimeState.Cause.self, from: Data(#"{"kind":"new"}"#.utf8)))
+        XCTAssertEqual(
+            try JSONDecoder().decode(RuntimeState.Cause.self, from: Data(#"{"kind":"new"}"#.utf8)), .other("new"))
+        XCTAssertThrowsError(
+            try JSONDecoder().decode(RuntimeState.Cause.self, from: Data(#"{"kind":"game"}"#.utf8)),
+            "a known kind still needs its fields")
     }
 
     /// A cause added to the runtime after this app was built still decodes and shows (#63).

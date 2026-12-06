@@ -58,7 +58,48 @@ private func isPaused(_ paused: Bool) -> (RuntimeEvent) -> Bool {
     { if case .state(let s) = $0 { return s.paused == paused } else { return false } }
 }
 
+/// Accepts one client, sends `lines` with a newline after each, and keeps the connection open.
+private func startLineServer(_ server: FakeServer, lines: [String]) throws {
+    let script = """
+        import os, socket, sys, time
+        s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen()
+        c, _ = s.accept()
+        for line in sys.argv[2:]: c.sendall((line + "\\n").encode()); time.sleep(0.1)
+        time.sleep(30)
+        """
+    server.process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    server.process.arguments = ["python3", "-I", "-c", script, server.path] + lines
+    try server.process.run()
+    for _ in 0..<100 where !FileManager.default.fileExists(atPath: server.path) { Thread.sleep(forTimeInterval: 0.05) }
+}
+
 final class RuntimeClientTests: XCTestCase {
+    /// A runtime whose lines this app cannot decode leaves the client in an explicit incompatible
+    /// state, not a stale snapshot and not "not running" (#63).
+    func testEveryLineFailingToDecodeIsIncompatible() throws {
+        let server = try FakeServer()
+        defer { server.stop() }
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                    .deletingLastPathComponent().appendingPathComponent("fixtures/state.json"))) as? [String: Any])
+        object["pressure"] = "extreme"
+        let badPressure = try String(decoding: JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        object["budget_renamed"] = object.removeValue(forKey: "budget")
+        let renamed = try String(decoding: JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        try startLineServer(server, lines: [badPressure, renamed])
+        let events = Events()
+        let client = RuntimeClient(path: server.path, retry: 0.2, onEvent: events.add)
+        client.start()
+        defer { client.stop() }
+
+        let first = try XCTUnwrap(events.wait { if case .incompatible = $0 { true } else { false } })
+        XCTAssertNotNil(events.wait(after: first) { if case .incompatible = $0 { true } else { false } })
+        XCTAssertNil(
+            events.wait(timeout: 0.5) { if case .incompatible = $0 { false } else { true } },
+            "only incompatible events while every line fails")
+    }
+
     func testPauseAndResumeRoundTrip() throws {
         let server = try FakeServer()
         defer { server.stop() }

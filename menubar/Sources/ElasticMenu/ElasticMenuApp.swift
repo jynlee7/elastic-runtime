@@ -2,11 +2,13 @@ import ElasticMenuCore
 import Foundation
 import SwiftUI
 
-/// Holds the latest snapshot. When `ELASTIC_MENU_TRACE` names a file, appends `<seq> <unix
+/// Holds the latest event. When `ELASTIC_MENU_TRACE` names a file, appends `<seq> <unix
 /// seconds>` for each line applied.
 @MainActor final class Model: ObservableObject {
-    @Published var state: RuntimeState?
+    @Published var event: RuntimeEvent = .disconnected
     private var client: RuntimeClient?
+
+    var state: RuntimeState? { if case .state(let state) = event { state } else { nil } }
 
     init(path: String) {
         let trace = ProcessInfo.processInfo.environment["ELASTIC_MENU_TRACE"].flatMap { path -> FileHandle? in
@@ -19,13 +21,10 @@ import SwiftUI
         }
         let client = RuntimeClient(path: path) { [weak self] event in
             DispatchQueue.main.async {
-                switch event {
-                case .state(let state):
-                    self?.state = state
+                self?.event = event
+                if case .state(let state) = event {
                     let stamp = "\(state.seq) \(Date().timeIntervalSince1970)\n"
                     try? trace?.write(contentsOf: Data(stamp.utf8))
-                case .disconnected:
-                    self?.state = nil
                 }
             }
         }
@@ -45,7 +44,8 @@ import SwiftUI
 
     var body: some Scene {
         MenuBarExtra {
-            if let state = model.state {
+            switch model.event {
+            case .state(let state):
                 ForEach(state.rows, id: \.self) { Text($0) }
                 Divider()
                 Menu(RuntimeState.treatTitle) {
@@ -65,7 +65,10 @@ import SwiftUI
                 Toggle(
                     RuntimeState.pauseTitle,
                     isOn: Binding(get: { state.paused }, set: { model.setPaused($0) }))
-            } else {
+            case .incompatible:
+                Text("Runtime version not supported")
+                Text("Update the menu app")
+            case .disconnected:
                 Text("Runtime not running")
                 Text("Reconnecting every second")
             }
