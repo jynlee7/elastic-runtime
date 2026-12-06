@@ -43,6 +43,13 @@ const REGISTER_WINDOW: Duration = Duration::from_secs(10);
 /// round trip to launchservicesd, about 200 µs of the watcher's CPU.
 const HELD_BACK_RECHECK: Duration = Duration::from_secs(1);
 
+/// How long a pid must stay regular while it has not finished launching before we report it.
+/// LaunchServices registers an app as regular before its code runs, and an app that turns itself
+/// accessory at start stayed regular for 13 to 290 ms of that (14 launches through `open` and
+/// direct exec). An app finishing its launch is reported at once, so this delays only one that
+/// is slow to finish, or never does, such as a process that does not run `NSApplication`.
+const LAUNCHING_SETTLE: Duration = Duration::from_millis(500);
+
 /// A foreground app's identity, resolved once from its bundle when its pid execs it.
 #[derive(Clone, Debug, Serialize)]
 pub struct App {
@@ -197,8 +204,13 @@ enum Role {
     /// is unregistered and within [`REGISTER_WINDOW`], since an app exec'd directly registers
     /// when it checks in (a command-line tool such as `python3` re-execing into `Python.app`
     /// never does), and every [`HELD_BACK_RECHECK`] after that or once it is registered as not
-    /// regular.
-    HeldBack { app: App, next_check: Instant },
+    /// regular. A pid that is regular but still launching is checked on every scan, and
+    /// `launching_since` is when that run of readings began.
+    HeldBack {
+        app: App,
+        next_check: Instant,
+        launching_since: Option<Instant>,
+    },
     /// A registered process of a foreground app's bundle. The bundle's launch and quit are
     /// reported from these; see [`by_bundle`].
     App(App),
@@ -233,9 +245,10 @@ fn running(seen: &Seen) -> Vec<App> {
 /// list come first, then each pid in order: the quit of an app it stopped being, then the launch
 /// of the app it became. `read` is called only for pids first seen within [`EXEC_WINDOW`];
 /// `resolve` for each new or changed path. A resolved app's pid counts once `registration` says
-/// LaunchServices registered it as a regular app, checked until it does, with no time limit: on
-/// each scan while it is unregistered and within [`REGISTER_WINDOW`] of first being seen, and
-/// every [`HELD_BACK_RECHECK`] otherwise, and at once when a counted pid of its bundle quits.
+/// LaunchServices registered it as a regular app, as [`promote`] decides, checked until it does,
+/// with no time limit: on each scan while it is unregistered and within [`REGISTER_WINDOW`] of
+/// first being seen, or regular and launching, and every [`HELD_BACK_RECHECK`] otherwise, and at
+/// once when a counted pid of its bundle quits.
 /// Beyond new or changed paths, `registration` is called only for those held-back pids.
 ///
 /// Comparing paths, not just pids, matters because launchd starts an app as `xpcproxy` and
@@ -267,7 +280,7 @@ fn update(
     for pid in pids {
         let first_seen = match seen.get_mut(&pid) {
             Some(proc) if now - proc.first_seen >= EXEC_WINDOW => {
-                events.extend(promote(proc, pid, &mut registration, now, at));
+                events.extend(promote(proc, pid, &mut registration, now, at, false));
                 continue;
             }
             Some(proc) => proc.first_seen,
@@ -277,7 +290,7 @@ fn update(
         if let Some(proc) = seen.get_mut(&pid)
             && proc.exe == exe
         {
-            events.extend(promote(proc, pid, &mut registration, now, at));
+            events.extend(promote(proc, pid, &mut registration, now, at, false));
             continue;
         }
         if let Some(Proc {
@@ -292,6 +305,7 @@ fn update(
             Some(app) => Role::HeldBack {
                 app,
                 next_check: now,
+                launching_since: None,
             },
         };
         let mut proc = Proc {
@@ -299,12 +313,13 @@ fn update(
             first_seen,
             role,
         };
-        events.extend(promote(&mut proc, pid, &mut registration, now, at));
+        events.extend(promote(&mut proc, pid, &mut registration, now, at, false));
         seen.insert(pid, proc);
     }
     // A held-back pid waiting for its next check may be the game a launcher handed off to, so
-    // check it now when a counted pid of its bundle quits. Otherwise the bundle would quit and
-    // launch again up to a [`HELD_BACK_RECHECK`] later while the game kept running.
+    // check it now when a counted pid of its bundle quits, and count it if it is regular, even
+    // still launching. Otherwise the bundle would quit and launch again up to a
+    // [`HELD_BACK_RECHECK`] or [`LAUNCHING_SETTLE`] later while the game kept running.
     let quit: Vec<PathBuf> = events
         .iter()
         .filter_map(|event| match event {
@@ -325,7 +340,7 @@ fn update(
             if let Role::HeldBack { next_check, .. } = &mut proc.role {
                 *next_check = now;
             }
-            events.extend(promote(proc, pid, &mut registration, now, at));
+            events.extend(promote(proc, pid, &mut registration, now, at, true));
         }
     }
     by_bundle(apps, events, at)
@@ -378,26 +393,44 @@ fn by_bundle(apps: &mut Apps, events: Vec<AppEvent>, at: SystemTime) -> Vec<AppE
 }
 
 /// The launch of the app `proc` holds back, if its check is due at `now` and LaunchServices has
-/// now registered `pid` as a regular app.
+/// now registered `pid` as a regular app that finished launching, or has read it as regular and
+/// launching for [`LAUNCHING_SETTLE`]. `handoff` counts a launching pid at once, for a bundle
+/// that is already running.
 fn promote(
     proc: &mut Proc,
     pid: libc::pid_t,
     registration: impl FnOnce(libc::pid_t) -> Registration,
     now: Instant,
     at: SystemTime,
+    handoff: bool,
 ) -> Option<AppEvent> {
-    let Role::HeldBack { app, next_check } = &mut proc.role else {
+    let Role::HeldBack {
+        app,
+        next_check,
+        launching_since,
+    } = &mut proc.role
+    else {
         return None;
     };
     if now < *next_check {
         return None;
     }
-    let registration = registration(pid);
-    if registration != Registration::Regular {
-        if registration == Registration::NotRegular || now - proc.first_seen >= REGISTER_WINDOW {
-            *next_check = now + HELD_BACK_RECHECK;
+    match registration(pid) {
+        Registration::Regular => {}
+        Registration::Launching => {
+            let since = *launching_since.get_or_insert(now);
+            if !handoff && now - since < LAUNCHING_SETTLE {
+                return None;
+            }
         }
-        return None;
+        registration => {
+            *launching_since = None;
+            if registration == Registration::NotRegular || now - proc.first_seen >= REGISTER_WINDOW
+            {
+                *next_check = now + HELD_BACK_RECHECK;
+            }
+            return None;
+        }
     }
     let app = app.clone();
     proc.role = Role::App(app.clone());
@@ -478,8 +511,11 @@ mod tests {
         lookups: usize,
         /// Pids LaunchServices has not registered.
         unregistered: Vec<libc::pid_t>,
-        /// Pids registered with a non-regular activation policy. Every other pid is regular.
+        /// Pids registered with a non-regular activation policy.
         not_regular: Vec<libc::pid_t>,
+        /// Pids registered as regular that have not finished launching. Every other pid is
+        /// regular and finished launching.
+        launching: Vec<libc::pid_t>,
     }
 
     impl Scans {
@@ -491,6 +527,7 @@ mod tests {
                 lookups: 0,
                 unregistered: Vec::new(),
                 not_regular: Vec::new(),
+                launching: Vec::new(),
             }
         }
 
@@ -511,6 +548,7 @@ mod tests {
             let rules = GameRules::default();
             let resolve = |pid, exe: &Path| app(pid, exe, &rules);
             let (unregistered, not_regular) = (&self.unregistered, &self.not_regular);
+            let launching = &self.launching;
             let lookups = &mut self.lookups;
             let registration = |pid| {
                 *lookups += 1;
@@ -518,6 +556,8 @@ mod tests {
                     Registration::None
                 } else if not_regular.contains(&pid) {
                     Registration::NotRegular
+                } else if launching.contains(&pid) {
+                    Registration::Launching
                 } else {
                     Registration::Regular
                 }
@@ -860,6 +900,87 @@ mod tests {
         std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
         let id = || "test.game".to_owned();
         assert_eq!(early, [vec![], vec![("launch", 9, id())], vec![]]);
+        assert_eq!(handoff, [vec![], vec![]]);
+        assert_eq!(quit, [("quit", 9, id())]);
+    }
+
+    #[test]
+    fn app_turning_accessory_before_it_finishes_launching_is_never_reported() {
+        let mut scans = Scans::new();
+        scans.launching = vec![7];
+        let early = [
+            scans.events(0, &[]),
+            scans.events(100, &[(7, Some(CHESS))]),
+            scans.events(200, &[(7, Some(CHESS))]),
+            scans.events(400, &[(7, Some(CHESS))]),
+        ];
+        scans.launching.clear();
+        scans.not_regular = vec![7];
+        let late = [
+            scans.events(500, &[(7, Some(CHESS))]),
+            scans.events(5000, &[(7, Some(CHESS))]),
+            scans.events(5100, &[]),
+        ];
+        assert_eq!(early, [vec![], vec![], vec![], vec![]]);
+        assert_eq!(late, [vec![], vec![], vec![]]);
+        assert_eq!(scans.running(), []);
+    }
+
+    #[test]
+    fn regular_app_is_reported_when_it_finishes_launching() {
+        let mut scans = Scans::new();
+        scans.launching = vec![7];
+        scans.events(0, &[]);
+        assert_eq!(scans.at(100, &[(7, Some(CHESS))]), []);
+        scans.launching.clear();
+        assert_eq!(scans.at(200, &[(7, Some(CHESS))]), chess(7));
+    }
+
+    #[test]
+    fn regular_app_that_never_finishes_launching_is_reported_after_the_settle_time() {
+        let mut scans = Scans::new();
+        scans.launching = vec![7];
+        scans.events(0, &[]);
+        let launched = (100..=1000)
+            .step_by(100)
+            .find(|&ms| !scans.at(ms, &[(7, Some(CHESS))]).is_empty());
+        assert_eq!(launched, Some(600));
+        assert_eq!(scans.running(), chess(7));
+    }
+
+    #[test]
+    fn regular_readings_interrupted_by_an_accessory_one_restart_the_settle_time() {
+        let mut scans = Scans::new();
+        scans.launching = vec![7];
+        scans.events(0, &[]);
+        for ms in (100..=400).step_by(100) {
+            assert_eq!(scans.at(ms, &[(7, Some(CHESS))]), []);
+        }
+        scans.launching.clear();
+        scans.unregistered = vec![7];
+        assert_eq!(scans.at(500, &[(7, Some(CHESS))]), []);
+        scans.unregistered.clear();
+        scans.launching = vec![7];
+        for ms in (600..=1000).step_by(100) {
+            assert_eq!(scans.at(ms, &[(7, Some(CHESS))]), []);
+        }
+        assert_eq!(scans.at(1100, &[(7, Some(CHESS))]), chess(7));
+    }
+
+    #[test]
+    fn launcher_exiting_while_its_game_is_still_launching_is_one_launch() {
+        let (bundle, procs) = bundled_launcher("launcher-handoff-launching");
+        let [_, launcher, game] = procs.each_ref().map(|(p, e)| (*p, e.as_deref()));
+        let mut scans = Scans::new();
+        scans.unregistered = vec![10];
+        let early = [scans.events(0, &[]), scans.events(100, &[launcher, game])];
+        scans.unregistered.clear();
+        scans.launching = vec![10];
+        let handoff = [scans.events(200, &[game]), scans.events(1000, &[game])];
+        let quit = scans.events(1100, &[]);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        let id = || "test.game".to_owned();
+        assert_eq!(early, [vec![], vec![("launch", 9, id())]]);
         assert_eq!(handoff, [vec![], vec![]]);
         assert_eq!(quit, [("quit", 9, id())]);
     }

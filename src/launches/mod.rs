@@ -26,6 +26,11 @@
 //! second. A pid registered with a non-regular activation policy, such as `storeuid`, costs a
 //! round trip to launchservicesd per check, so it is rechecked once a second from the start.
 //!
+//! LaunchServices registers an app as regular before the app's code runs, so an app that calls
+//! `setActivationPolicy(.accessory)` at start reads as regular for 13 to 290 ms first. A regular
+//! pid therefore counts once it has finished launching (`isFinishedLaunching`), or after it has
+//! read as regular on every scan for 500 ms, for a process that never finishes.
+//!
 //! # What counts as a game
 //!
 //! The bundle's `LSApplicationCategoryType`. Many Steam and Windows-port games declare none,
