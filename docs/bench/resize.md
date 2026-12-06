@@ -65,6 +65,8 @@ The bench prints the criteria as "shrink runs"; a main run is the shrink arm.
 - **Quit latency** was 10–91 ms from `NOTE_EXIT` to the watcher's quit line, within the 100 ms poll.
 - **Grow-back** came 3.02–3.10 s after Chess exited: the 3 s grace plus the quit latency. The re-warm then read the budget back in 2.5–3.4 s, at 0.65–0.80 GiB/s.
 
+These numbers are unchanged. Session B took `t_exit` when the bench read Chess's exit event after `osascript` returned, which can be later than the exit. A late `t_exit` makes quit latency and grow-back read short, so both ranges are lower bounds. Since #119 a thread blocked on the event before the request stamps the exit when it happens, and `bench menu` uses the same quit. No full-size session has run since, so how far the old stamps lagged is not measured. A 3-pair check at `--size 1536 --budget 512 --alloc 256` on 2026-12-05 (load 3.8–11.9, swap 18.5–19.1 GiB in use) read quit latency 21–72 ms, positive in all 6 runs, and grow-back 3.03–3.06 s.
+
 ## Why the hold client hits and misses as it does
 
 The hold client counts a `get` as a hit when the ledger holds the tensor, and as a miss when the ledger had to read it. `reread` is the length of every tensor that missed. Pages the kernel takes from a resident tensor and the hit path reads back are not misses and are not in `reread`.
@@ -126,7 +128,7 @@ The steps follow section 4 of the [stage 3 design](../design/stage3-elastic.md).
 2. Starts the sampler, which reads `vm.swapusage`, free pages, the compressor and the pressure level every 20 ms. It records 5 s of idle samples.
 3. Runs `open -a Chess` at `t_open`. It finds the new Chess pid with `proc_listpids`, reads its start time `t_start` with `proc_pidinfo(PROC_PIDTBSDINFO)`, and arms `kqueue` `NOTE_EXIT` on it. It polls `CGWindowListCopyWindowInfo` every 5 ms for Chess's first on-screen layer-0 window, `t_window`.
 4. At `t_window`, it reads whole-file `mincore` and free memory, then starts `elastic bench alloc`. The child maps the allocation, fills it with incompressible words, reports its fill time and footprint, holds it for 4 s and exits. Sampling stops 2 s later, at `t_end`.
-5. Quits Chess with an Apple Event and takes `t_exit` from `NOTE_EXIT`. Chess is killed if it still runs 5 s later. In a main run, the bench waits for the grow and then for the re-warm to end.
+5. Quits Chess with an Apple Event and takes `t_exit` from `NOTE_EXIT`, read by a thread that waits on it from before the request. Chess is killed if it still runs 5 s later, and that run has no `t_exit`. In a main run, the bench waits for the grow and then for the re-warm to end.
 6. Stops `elastic run` with SIGTERM and reads the events file: the `app` lines for Chess's launch and quit, the shrink and grow `ResizeRecord`s, the re-warm's end, and the `hold` line written at exit.
 
 The re-warm ends at the first `state` line after the grow's own line with `warming` false, written before the bench sent SIGTERM. A short warm can end inside one 1 s refresh and never show `warming` true. On SIGTERM `elastic run` writes a final state line with `warming` false, which does not mark the end of a warm.
