@@ -23,7 +23,7 @@ final class RuntimeStateTests: XCTestCase {
             state,
             RuntimeState(
                 seq: 7, at: 1_700_000_001.5, budget: 2048 * mib, full: 6144 * mib, floor: 2048 * mib,
-                footprint: 1536 * mib, pressure: .warn, paused: false, games: ["Chess", "Steam"],
+                resident: 1600 * mib, footprint: 20 * mib, pressure: .warn, paused: false, games: ["Chess", "Steam"],
                 candidates: [
                     .init(bundleId: "com.apple.TextEdit", name: "TextEdit", marked: false),
                     .init(bundleId: "com.valvesoftware.steam", name: "Steam", marked: true),
@@ -33,15 +33,25 @@ final class RuntimeStateTests: XCTestCase {
         XCTAssertEqual(
             state.rows,
             [
-                "Budget 2.0 of 6.0 GiB", "Footprint 1.5 GiB", "Memory pressure warn", "Playing Chess, Steam",
+                "Budget 2.0 of 6.0 GiB", "Holding 1.6 GiB (model) + 20 MiB", "Memory pressure warn", "Playing Chess, Steam",
                 "Last resize shrank for Chess",
             ])
+    }
+
+    /// The memory row counts the mapped model in RAM, which `footprint` leaves out, and not the
+    /// loader's charge, which can include pages macOS took (#137).
+    func testMemoryRowShowsTheModelInRamNotTheChargeOrOnlyTheFootprint() throws {
+        var object = try fixtureObject()
+        object["charged"] = 1_363_148_800  // 1300 MiB charged, of which macOS took some
+        object["resident"] = 1_276_538_880  // 1217.4 MiB, a warmed 1.7B q4_k_m at --budget 1300
+        object["footprint"] = 21_390_950  // 20.4 MiB
+        XCTAssertEqual(try decode(object).rows[1], "Holding 1.2 GiB (model) + 20 MiB")
     }
 
     /// Every field the app reads must fail the decode when the runtime renames it.
     func testRenamingAnyReadFieldFails() throws {
         let object = try fixtureObject()
-        for key in ["seq", "at", "budget", "full", "floor", "footprint", "pressure", "paused", "games", "candidates", "games_file_error", "last_resize"] {
+        for key in ["seq", "at", "budget", "full", "floor", "resident", "footprint", "pressure", "paused", "games", "candidates", "games_file_error", "last_resize"] {
             var renamed = object
             renamed["\(key)_renamed"] = renamed.removeValue(forKey: key)
             XCTAssertThrowsError(try decode(renamed), "renaming \(key) must fail")

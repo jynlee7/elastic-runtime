@@ -595,6 +595,13 @@ impl Loader {
         ))
     }
 
+    /// Drops the file's pages in `range` from RAM without telling the ledger, as memory pressure
+    /// or another process can. The start must be page aligned.
+    #[cfg(test)]
+    pub(crate) fn steal(&self, range: Range<usize>) -> io::Result<()> {
+        self.map.invalidate(range)
+    }
+
     /// [`Loader::resident_bytes`] into a buffer from [`Loader::scan_buffer`], allocating nothing
     /// and taking no lock, so a bench can call it while the threads that use the loader are
     /// suspended.

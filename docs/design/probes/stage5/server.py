@@ -20,8 +20,10 @@ def parse(msg):
     raise ValueError(msg)
 def snapshot():
     s = state["seq"]; shrunk = (s // 4) % 2 == 1 and not state["paused"]
-    return {"line": "state", "seq": s, "at": time.time(), "budget": 2*GiB if shrunk else 6*GiB,
-            "full": 6*GiB, "floor": 2*GiB, "charged": 0, "pinned": 0, "footprint": (300 + s) << 20,
+    budget = 2*GiB if shrunk else 6*GiB
+    return {"line": "state", "seq": s, "at": time.time(), "budget": budget,
+            "full": 6*GiB, "floor": 2*GiB, "charged": budget, "resident": budget - ((s % 64) << 20),
+            "pinned": 0, "footprint": (20 + s % 64) << 20,
             "pressure": "normal", "paused": state["paused"], "games": (["Chess"] if shrunk else []) + sorted(APPS.get(i, i) for i in state["marked"]),
             "candidates": [{"bundle_id": i, "name": n, "marked": i in state["marked"]} for i, n in APPS.items()],
             "games_file_error": None,

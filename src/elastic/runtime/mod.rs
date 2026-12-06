@@ -3,7 +3,8 @@
 //!
 //! The watcher, the pressure listener and the stage 5 socket all send [`Msg`]. The socket also
 //! reads each state line from a [`Publisher`]. A warmer thread
-//! refills the budget after a grow, and with `hold` a client thread keeps reading the model.
+//! refills the budget after a grow, a sampler thread measures the model bytes in RAM, and with
+//! `hold` a client thread keeps reading the model.
 
 mod events;
 mod hold;
@@ -22,7 +23,7 @@ use std::{
 };
 
 pub use events::{EventLine, EventLog, HoldStats, ResizeRecord, RuntimeState};
-use hold::{HoldCounters, Warmer};
+use hold::{HoldCounters, Sampler, Warmer};
 
 use super::{
     Config, Controller, Input,
@@ -61,10 +62,11 @@ pub struct Options {
     pub marked: Marked,
 }
 
-/// Runs until `stop` is set or `inputs` disconnects, stops the hold client and the warmer, then
-/// writes the final state and hold lines. Each state line goes to `log` and to `publisher`.
-/// The loader must already be open with budget `options.config.full`. Fails within one refresh if
-/// the model file's size or modification time changes, and then writes no final lines.
+/// Runs until `stop` is set or `inputs` disconnects, stops the hold client, the warmer and the
+/// sampler, then writes the final state and hold lines. Each state line goes to `log` and to
+/// `publisher`. The loader must already be open with budget `options.config.full`. Fails within
+/// one refresh if the model file's size or modification time changes, and then writes no final
+/// lines.
 pub fn run(
     loader: &Loader,
     options: &Options,
@@ -75,9 +77,12 @@ pub fn run(
 ) -> io::Result<()> {
     let (warmer, counters) = (&Warmer::default(), &HoldCounters::default());
     let quit = &AtomicBool::new(false);
+    let sampler = &Sampler::default();
     let (warm, requests) = mpsc::channel();
+    let (sample, wakes) = mpsc::channel();
     thread::scope(|scope| {
         let warming = scope.spawn(move || warmer.run(loader, &requests));
+        let sampling = scope.spawn(move || sampler.run(loader, &wakes));
         let hold = options
             .hold
             .then(|| scope.spawn(move || counters.run(loader, quit)));
@@ -89,6 +94,8 @@ pub fn run(
             warmer,
             counters,
             warm: Some(warm),
+            sampler,
+            sample: Some(sample),
             controller: Controller::with_marked(options.config, options.marked.clone()),
             seq: 0,
             games_file_error: None,
@@ -103,7 +110,9 @@ pub fn run(
             hold.join().expect("hold client panicked");
         }
         control.stop_warmer();
+        control.sample = None;
         warming.join().expect("warmer panicked");
+        sampling.join().expect("sampler panicked");
         result.and_then(|()| control.finish())
     })
 }
@@ -117,6 +126,9 @@ struct Control<'a> {
     counters: &'a HoldCounters,
     /// `None` once the warmer is told to stop.
     warm: Option<mpsc::Sender<u64>>,
+    sampler: &'a Sampler,
+    /// Wakes the sampler. `None` once it is told to stop.
+    sample: Option<mpsc::Sender<()>>,
     controller: Controller,
     seq: u64,
     /// Why the last save of the marked apps failed. Cleared by the next save that works.
@@ -228,6 +240,10 @@ impl Control<'_> {
             if target.budget > from {
                 self.request_warm();
             }
+            if let Some(sample) = &self.sample {
+                // A shrink drops pages at once, so measure now, not after the sampler's rest.
+                let _ = sample.send(());
+            }
             self.refresh()?;
         } else {
             self.write_state(false)?;
@@ -274,6 +290,7 @@ impl Control<'_> {
             full: config.full,
             floor: config.floor,
             charged: Bytes(usage.charged),
+            resident: self.sampler.resident(),
             pinned: Bytes(usage.pinned),
             footprint: stats::self_footprint().unwrap_or_default(),
             pressure: self.controller.pressure(),

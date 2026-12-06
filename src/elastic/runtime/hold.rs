@@ -1,14 +1,15 @@
-//! The two threads that use the loader beside the control thread: the warmer and the hold client.
+//! The threads that use the loader beside the control thread: the warmer, the sampler, and the
+//! hold client.
 
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-        mpsc::{Receiver, Sender},
+        mpsc::{Receiver, RecvTimeoutError, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use super::events::HoldStats;
@@ -23,6 +24,46 @@ const PASS_PAUSE: Duration = Duration::from_millis(2);
 
 /// How long the hold client waits after a `Pinned` refusal.
 const PINNED_BACKOFF: Duration = Duration::from_millis(10);
+
+/// The least the sampler rests between scans.
+const SAMPLE_GAP: Duration = Duration::from_secs(1);
+
+/// The sampler rests this many times as long as its last scan took, so it uses about 1% of one
+/// core whatever the model's size. A scan of 1 GiB held took 18–25 ms on an M-series Mac.
+const SAMPLE_REST: u32 = 100;
+
+/// The model bytes in RAM that the runtime holds, measured on the sampler's own thread. A scan
+/// costs about 20 ms per GiB held, too much for the control thread's 250 ms refresh.
+#[derive(Default)]
+pub struct Sampler {
+    resident: AtomicU64,
+}
+
+impl Sampler {
+    /// The bytes of resident tensors that `mincore` found in RAM at the last scan.
+    pub fn resident(&self) -> Bytes {
+        Bytes(self.resident.load(Relaxed))
+    }
+
+    /// Scans with [`Loader::audit`], which also tells the ledger which charged pages the kernel
+    /// took, so the next `get` reads them back. Scans again after resting, or as soon as `wake`
+    /// receives. Returns when the sender is dropped.
+    pub fn run(&self, loader: &Loader, wake: &Receiver<()>) {
+        loop {
+            let start = Instant::now();
+            // A failed scan keeps the last value. If the model file changed, the control
+            // thread's `check_file` stops the runtime.
+            if let Ok(audit) = loader.audit() {
+                self.resident.store(audit.incore.0, Relaxed);
+            }
+            let rest = (start.elapsed() * SAMPLE_REST).max(SAMPLE_GAP);
+            match wake.recv_timeout(rest) {
+                Ok(()) | Err(RecvTimeoutError::Timeout) => while wake.try_recv().is_ok() {},
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
 
 /// The warmer's shared state. The control thread bumps `generation` before each resize, which
 /// stops a warm pass at its next tensor.

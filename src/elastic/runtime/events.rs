@@ -21,11 +21,24 @@ pub struct RuntimeState {
     pub seq: u64,
     #[serde(serialize_with = "unix_seconds")]
     pub at: SystemTime,
+    /// The loader's current budget for model bytes in RAM.
     pub budget: Bytes,
+    /// The budget with no game running.
     pub full: Bytes,
+    /// The budget while a game runs.
     pub floor: Bytes,
+    /// Model bytes the loader charges against the budget, warming tensors included. The kernel can
+    /// take clean pages the loader still charges, so this can exceed the bytes in RAM.
     pub charged: Bytes,
+    /// Model bytes the runtime holds that are in RAM: the pages of resident tensors that `mincore`
+    /// finds. The sampler thread measures it at least a second apart, and soon after each resize,
+    /// so a line can carry a value one scan old. The menu shows it as the model's memory.
+    pub resident: Bytes,
+    /// The part of `charged` a shrink cannot evict yet: the pages of pinned and warming tensors.
     pub pinned: Bytes,
+    /// The kernel's `ri_phys_footprint` for this process: its anonymous and dirty memory. It
+    /// leaves out the mapped model, whose pages are clean and file-backed, so it is the runtime's
+    /// overhead on top of `resident`, not its total.
     pub footprint: Bytes,
     pub pressure: PressureLevel,
     pub paused: bool,
@@ -166,9 +179,10 @@ mod tests {
             budget: Bytes(2048 * MIB),
             full: Bytes(6144 * MIB),
             floor: Bytes(2048 * MIB),
-            charged: Bytes(512 * MIB),
+            charged: Bytes(1900 * MIB),
+            resident: Bytes(1600 * MIB),
             pinned: Bytes(0),
-            footprint: Bytes(1536 * MIB),
+            footprint: Bytes(20 * MIB),
             pressure: PressureLevel::Warn,
             paused: false,
             games: vec!["Chess".into(), "Steam".into()],
