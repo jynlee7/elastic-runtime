@@ -16,13 +16,18 @@ fn serve_with_json(json: &Path) -> Output {
 
 /// [`serve_with_json`] with the child's stdout sent to `stdout`.
 fn serve_with_json_to(json: &Path, stdout: Stdio) -> Output {
+    serve_with_json_via(Command::new(env!("CARGO_BIN_EXE_elastic")), json, stdout)
+}
+
+/// [`serve_with_json_to`], run by `command`, to which the bench's arguments are appended.
+fn serve_with_json_via(mut command: Command, json: &Path, stdout: Stdio) -> Output {
     let bytes = (0..16)
         .fold(GgufBuilder::new(), |b, i| {
             b.tensor(&format!("t{i}"), GgmlType::F32, &[64 << 10])
         })
         .build();
     let model = TempFile::with_bytes(&bytes).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_elastic"))
+    command
         .args(["bench", "serve", "--model"])
         .arg(model.path())
         .args([
@@ -129,4 +134,38 @@ fn json_to_stdout_appended_to_a_file_keeps_what_was_there() {
         "earlier contents lost: {written:?}"
     );
     assert_table_then_report(&written[before.len()..]);
+}
+
+#[test]
+fn json_to_stdout_whose_reader_left_exits_0() {
+    // `--json /dev/stdout | head -1`, with head gone before anything is written.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = serve_with_json_to(Path::new("/dev/stdout"), writer.into());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr:?}");
+    assert!(!stderr.contains("elastic:"), "stderr: {stderr:?}");
+}
+
+#[test]
+fn json_to_an_append_descriptor_keeps_what_was_there() {
+    let path = std::env::temp_dir().join(format!("elastic-bench-fd3-{}.json", std::process::id()));
+    let before = "an earlier run\n";
+    std::fs::write(&path, before).unwrap();
+    // `--json /dev/fd/3 3>>runs.json`, the way a user collects every run's report in one file.
+    let mut shell = Command::new("sh");
+    shell
+        .args(["-c", r#"exec "$@" 3>>"$0""#])
+        .arg(&path)
+        .arg(env!("CARGO_BIN_EXE_elastic"));
+    let out = serve_with_json_via(shell, Path::new("/dev/fd/3"), Stdio::piped());
+    let written = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr:?}");
+    let report = written
+        .strip_prefix(before)
+        .unwrap_or_else(|| panic!("earlier contents lost: {written:?}"));
+    let report: serde_json::Value = serde_json::from_str(report).unwrap();
+    assert!(report.is_object(), "{report}");
 }

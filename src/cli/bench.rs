@@ -1,7 +1,7 @@
 use std::{
     error::Error,
-    fs::{File, OpenOptions},
-    io::{self, Seek, Write},
+    fs::{self, File, OpenOptions},
+    io,
     path::PathBuf,
     time::Duration,
 };
@@ -399,8 +399,11 @@ fn bar(
     if pass { shown } else { Err(failure.into()) }
 }
 
-/// The `--json` file, opened before a bench runs so a bad path fails at once and names itself.
-/// An existing file keeps its contents until [`JsonOut::save`].
+/// The `--json` path, checked before a bench runs so a bad path fails at once and names itself.
+/// The check opens it to append, which creates a missing file and changes no existing one.
+/// Nothing is written through that handle: [`JsonOut::save`] writes the report with the same
+/// `fs::write` the benches always used. The handle stays open until then, so a FIFO's reader
+/// does not see EOF before the report.
 struct JsonOut(Option<(PathBuf, File)>);
 
 impl JsonOut {
@@ -409,29 +412,26 @@ impl JsonOut {
             return Ok(Self(None));
         };
         let file = OpenOptions::new()
-            .write(true)
+            .append(true)
             .create(true)
-            .truncate(false)
             .open(&path)
             .map_err(|e| format!("open {}: {e}", path.display()))?;
         Ok(Self(Some((path, file))))
     }
 
-    /// Replace the file's contents with `report` as JSON, serialized only when there is a file.
-    /// Only a regular file nothing has been written through yet is truncated. A pipe or device
-    /// rejects truncation, and `/dev/stdout` redirected to a file shares stdout's offset, so the
-    /// table printed before it would be erased.
+    /// Write `report` as JSON to the path, serialized only when there is one.
     /// Call it after the table is printed, so a late write error cannot hide the results.
+    /// A pipe whose reader left, as in `--json /dev/stdout | head -1`, wanted no more output, the
+    /// same as stdout's reader in [`super::print`].
     fn save(self, report: &impl Serialize) -> Result<(), String> {
-        let Some((path, mut file)) = self.0 else {
+        let Some((path, _held)) = self.0 else {
             return Ok(());
         };
         let json = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
-        let untouched = file.metadata().is_ok_and(|m| m.is_file())
-            && file.stream_position().is_ok_and(|p| p == 0);
-        (if untouched { file.set_len(0) } else { Ok(()) })
-            .and_then(|()| file.write_all(json.as_bytes()))
-            .map_err(|e| format!("write {}: {e}", path.display()))
+        match fs::write(&path, json) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            other => other.map_err(|e| format!("write {}: {e}", path.display())),
+        }
     }
 }
 
