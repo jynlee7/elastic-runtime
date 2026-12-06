@@ -181,6 +181,8 @@ pub enum LoadError {
         pinned: Bytes,
         budget: Bytes,
     },
+    /// The id names no tensor of this loader's model, such as an id from another model's index.
+    UnknownTensor(TensorId),
     Io(io::Error),
     Format(GgufError),
 }
@@ -243,6 +245,7 @@ impl fmt::Display for LoadError {
                 "need {} bytes but {} are pinned in a {} byte budget",
                 need.0, pinned.0, budget.0
             ),
+            Self::UnknownTensor(tensor) => write!(f, "no tensor {} in this model", tensor.0),
             Self::Io(e) => write!(f, "io error: {e}"),
             Self::Format(e) => write!(f, "{e}"),
         }
@@ -254,7 +257,7 @@ impl std::error::Error for LoadError {
         match self {
             Self::Io(e) => Some(e),
             Self::Format(e) => Some(e),
-            Self::TooLarge { .. } | Self::Pinned { .. } => None,
+            Self::TooLarge { .. } | Self::Pinned { .. } | Self::UnknownTensor(_) => None,
         }
     }
 }
@@ -423,15 +426,16 @@ impl Loader {
     }
 
     /// Blocks until the tensor is in RAM, then returns its bytes, pinned until the guard drops.
-    /// Evicts unpinned tensors to make room. `id` must come from [`Loader::index`].
+    /// Evicts unpinned tensors to make room.
     ///
-    /// Fails with `TooLarge` if the tensor alone exceeds the budget, and with `Pinned` if pinned
-    /// and warming tensors leave no room. A cold `get` also waits for any invalidation in flight,
-    /// and a `get` of a tensor waits for another `get` that is reading its stolen pages back. A
-    /// `get` of a resident tensor checks its pages with `mincore` and reads back with `pread` any
-    /// missing pages it finds. It probes a tensor of up to 128 pages whole, at about 0.25 µs per
-    /// 16 KiB page. It samples 32 pages of a larger one and probes the whole tensor only if a
-    /// sample is missing, so pages it misses can fault from disk when the caller reads the guard.
+    /// Fails with `UnknownTensor` if `id` is past the model's tensors, with `TooLarge` if the
+    /// tensor alone exceeds the budget, and with `Pinned` if pinned and warming tensors leave no
+    /// room. A cold `get` also waits for any invalidation in flight, and a `get` of a tensor waits
+    /// for another `get` that is reading its stolen pages back. A `get` of a resident tensor checks
+    /// its pages with `mincore` and reads back with `pread` any missing pages it finds. It probes a
+    /// tensor of up to 128 pages whole, at about 0.25 µs per 16 KiB page. It samples 32 pages of a
+    /// larger one and probes the whole tensor only if a sample is missing, so pages it misses can
+    /// fault from disk when the caller reads the guard.
     pub fn get(&self, id: TensorId) -> Result<TensorGuard<'_>, LoadError> {
         match self.admit(id, Intent::Pin)? {
             Admitted::Hit { rewarm } => {
@@ -449,7 +453,8 @@ impl Loader {
     }
 
     /// Warms the tensor without pinning it, on the calling thread. Does nothing if it is resident,
-    /// warming, or does not fit, or while an invalidation is in flight.
+    /// warming, or does not fit, or while an invalidation is in flight. Fails with `UnknownTensor`
+    /// if `id` is past the model's tensors.
     pub fn prefetch(&self, id: TensorId) -> Result<(), LoadError> {
         if let Admitted::Warm(reading) = self.admit(id, Intent::Prefetch)? {
             reading.finish()?;
@@ -487,9 +492,11 @@ impl Loader {
         })
     }
 
-    /// Whether the tensor is resident, so a `get` of it needs no read. No syscalls.
+    /// Whether the tensor is resident, so a `get` of it needs no read. False for an id past the
+    /// model's tensors. No syscalls.
     pub fn is_resident(&self, id: TensorId) -> bool {
-        matches!(self.lock().ledger.state(id), TensorState::Resident { .. })
+        id.index() < self.index.len()
+            && matches!(self.lock().ledger.state(id), TensorState::Resident { .. })
     }
 
     /// The ledger's numbers. No syscalls.
@@ -696,6 +703,9 @@ impl Loader {
 
     /// Runs the ledger's admission until it answers for this thread.
     fn admit(&self, id: TensorId, intent: Intent) -> Result<Admitted<'_>, LoadError> {
+        if id.index() >= self.index.len() {
+            return Err(LoadError::UnknownTensor(id));
+        }
         let mut st = self.lock();
         let mut probed = false;
         loop {

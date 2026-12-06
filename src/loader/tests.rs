@@ -304,6 +304,28 @@ fn a_tensor_over_the_budget_is_too_large() {
 }
 
 #[test]
+fn an_id_past_the_models_tensors_is_unknown_and_the_loader_keeps_serving() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let past = TensorId(fx.index.len() as u32);
+    for id in [past, TensorId(u32::MAX)] {
+        match loader.get(id) {
+            Err(LoadError::UnknownTensor(tensor)) => assert_eq!(tensor, id),
+            other => panic!("{:?}", other.map(|g| g.len())),
+        }
+        assert!(matches!(
+            loader.prefetch(id),
+            Err(LoadError::UnknownTensor(tensor)) if tensor == id
+        ));
+        assert!(!loader.is_resident(id));
+    }
+    assert_eq!(loader.usage().charged, 0, "a refusal charges nothing");
+    let id = fx.small()[0];
+    assert_eq!(&loader.get(id).unwrap()[..], fx.expected(id));
+    assert!(loader.is_resident(id));
+}
+
+#[test]
 fn pinned_tensors_refuse_a_get_instead_of_overshooting() {
     let fx = Fixture::new();
     let loader = fx.open(6 * MIB + MIB / 2);
