@@ -949,7 +949,7 @@ mod tests {
     }
 
     #[test]
-    fn regular_readings_interrupted_by_an_accessory_one_restart_the_settle_time() {
+    fn regular_readings_interrupted_by_an_unregistered_one_restart_the_settle_time() {
         let mut scans = Scans::new();
         scans.launching = vec![7];
         scans.events(0, &[]);
@@ -965,6 +965,25 @@ mod tests {
             assert_eq!(scans.at(ms, &[(7, Some(CHESS))]), []);
         }
         assert_eq!(scans.at(1100, &[(7, Some(CHESS))]), chess(7));
+    }
+
+    #[test]
+    fn regular_readings_interrupted_by_an_accessory_one_restart_the_settle_time() {
+        let mut scans = Scans::new();
+        scans.launching = vec![7];
+        scans.events(0, &[]);
+        for ms in (100..=400).step_by(100) {
+            assert_eq!(scans.at(ms, &[(7, Some(CHESS))]), []);
+        }
+        scans.launching.clear();
+        scans.not_regular = vec![7];
+        assert_eq!(scans.at(500, &[(7, Some(CHESS))]), []);
+        scans.not_regular.clear();
+        scans.launching = vec![7];
+        for ms in (600..=1900).step_by(100) {
+            assert_eq!(scans.at(ms, &[(7, Some(CHESS))]), []);
+        }
+        assert_eq!(scans.at(2000, &[(7, Some(CHESS))]), chess(7));
     }
 
     #[test]
