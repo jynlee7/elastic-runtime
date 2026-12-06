@@ -1062,6 +1062,7 @@ mod tests {
             full: FULL,
             floor: FLOOR,
             charged: Bytes(charged * MIB),
+            resident: Bytes(charged * MIB),
             pinned: Bytes(0),
             footprint: Bytes(0),
             pressure: PressureLevel::Normal,

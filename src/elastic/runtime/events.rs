@@ -27,14 +27,18 @@ pub struct RuntimeState {
     pub full: Bytes,
     /// The budget while a game runs.
     pub floor: Bytes,
-    /// Model bytes the runtime holds in RAM: the loader's charge, warming tensors included. This
-    /// is the memory the runtime costs, and what the menu shows as held by the model.
+    /// Model bytes the loader charges against the budget, warming tensors included. The kernel can
+    /// take clean pages the loader still charges, so this can exceed the bytes in RAM.
     pub charged: Bytes,
+    /// Model bytes the runtime holds that are in RAM: the pages of resident tensors that `mincore`
+    /// finds. The sampler thread measures it at least a second apart, and soon after each resize,
+    /// so a line can carry a value one scan old. The menu shows it as the model's memory.
+    pub resident: Bytes,
     /// The part of `charged` a shrink cannot evict yet: the pages of pinned and warming tensors.
     pub pinned: Bytes,
     /// The kernel's `ri_phys_footprint` for this process: its anonymous and dirty memory. It
     /// leaves out the mapped model, whose pages are clean and file-backed, so it is the runtime's
-    /// overhead on top of `charged`, not its total.
+    /// overhead on top of `resident`, not its total.
     pub footprint: Bytes,
     pub pressure: PressureLevel,
     pub paused: bool,
@@ -176,6 +180,7 @@ mod tests {
             full: Bytes(6144 * MIB),
             floor: Bytes(2048 * MIB),
             charged: Bytes(1900 * MIB),
+            resident: Bytes(1600 * MIB),
             pinned: Bytes(0),
             footprint: Bytes(20 * MIB),
             pressure: PressureLevel::Warn,

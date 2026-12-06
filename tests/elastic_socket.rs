@@ -343,7 +343,12 @@ fn a_client_that_reads_nothing_skips_to_the_latest_line() {
         received.len(),
         published.len()
     );
-    assert_eq!(received.last(), Some(&latest));
+    // A sampled field, such as `resident` when macOS takes model pages, can publish more lines
+    // after the script ends, so the client must reach the latest line, not stop exactly on it.
+    assert!(
+        received.last().is_some_and(|&last| last >= latest),
+        "{received:?} ends before {latest}"
+    );
     assert!(received.windows(2).all(|w| w[0] < w[1]), "seq rises");
     runtime.terminate();
 }

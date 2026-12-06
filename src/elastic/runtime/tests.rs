@@ -115,6 +115,8 @@ fn a_grow_is_published_as_warming_before_the_warmer_starts() {
         warmer: &warmer,
         counters: &counters,
         warm: Some(warm),
+        sampler: &Sampler::default(),
+        sample: None,
         controller: Controller::new(options.config),
         seq: 0,
         games_file_error: None,
@@ -294,6 +296,8 @@ fn a_failed_games_save_is_published_until_a_save_succeeds() {
         warmer: &warmer,
         counters: &counters,
         warm: Some(warm),
+        sampler: &Sampler::default(),
+        sample: None,
         controller: Controller::new(options.config),
         seq: 0,
         games_file_error: None,
@@ -374,11 +378,11 @@ fn a_model_file_truncated_under_the_runtime_stops_it_with_an_error_naming_the_fi
     });
 }
 
-/// The menu shows `charged` as the model bytes the runtime holds, since `footprint` leaves out the
-/// mapped weights. So `charged` must match the bytes of the file that `mincore` finds in RAM, both
-/// once the warm pass fills the budget and after a shrink gives most of it back.
+/// The menu shows `resident` as the model's memory, so it must follow the bytes in RAM, not the
+/// loader's charge: after a warm, after the kernel takes pages the loader still charges, and after
+/// a shrink (#137). No hold client runs, so nothing reads the taken pages back.
 #[test]
-fn the_charged_bytes_in_the_state_line_are_the_model_bytes_in_ram_after_a_warm_and_a_shrink() {
+fn resident_in_the_state_line_follows_the_model_bytes_in_ram_not_the_charge() {
     let model = model();
     let loader = open(&model, FULL);
     let events = TempFile::with_bytes(b"").unwrap();
@@ -387,32 +391,54 @@ fn the_charged_bytes_in_the_state_line_are_the_model_bytes_in_ram_after_a_warm_a
     let (stop, options) = (AtomicBool::new(false), options(false));
     let publisher = Publisher::default();
     let (loader, stop, options, publisher) = (&loader, &stop, &options, &publisher);
+    let bytes = |state: &Value, key: &str| state[key].as_u64().unwrap();
+    // The sampler scans at least a second apart.
     let last_state_when = |want: &dyn Fn(&Value) -> bool| {
         let start = Instant::now();
         loop {
             let lines = lines(events.path());
-            if let Some(state) = states(&lines).last().filter(|s| want(s)) {
-                return (*state).clone();
+            let last = states(&lines).last().map(|s| (*s).clone());
+            if let Some(state) = last.clone().filter(|s| want(s)) {
+                return state;
             }
-            assert!(start.elapsed() < Duration::from_secs(3), "no matching line");
-            thread::sleep(Duration::from_millis(2));
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "no matching line after {last:?}"
+            );
+            thread::sleep(Duration::from_millis(5));
         }
     };
     thread::scope(|scope| {
         let runtime = scope.spawn(move || run(loader, options, &inputs, &mut log, publisher, stop));
         let _stop = Stop(stop);
-        let warm = last_state_when(&|s| s["warming"] == false && s["charged"].as_u64() > Some(0));
-        let warm_resident = loader.resident_bytes().unwrap();
+        let warm = last_state_when(&|s| s["warming"] == false && bytes(s, "resident") > 0);
+
+        // Another process, or memory pressure, takes a resident tensor's pages.
+        let (_, tensor) = loader
+            .index()
+            .iter()
+            .find(|&(id, _)| loader.is_resident(id))
+            .unwrap();
+        let start = (tensor.offset / PAGE_SIZE * PAGE_SIZE) as usize;
+        loader.steal(start..start + tensor.len.0 as usize).unwrap();
+        let taken = bytes(&warm, "resident") - tensor.len.0 / 2;
+        let stolen = last_state_when(&|s| bytes(s, "resident") < taken);
+
         tx.send(Msg::Pressure(PressureLevel::Critical)).unwrap();
-        let shrunk = last_state_when(&|s| s["budget"] == FLOOR.0);
-        let shrunk_resident = loader.resident_bytes().unwrap();
+        let shrunk =
+            last_state_when(&|s| s["budget"] == FLOOR.0 && bytes(s, "resident") <= FLOOR.0);
         stop.store(true, Relaxed);
         runtime.join().unwrap().unwrap();
 
-        assert!(warm["charged"].as_u64().unwrap() > FULL.0 / 2, "{warm}");
-        assert!(shrunk["charged"].as_u64().unwrap() <= FLOOR.0, "{shrunk}");
-        for (state, resident) in [(&warm, warm_resident), (&shrunk, shrunk_resident)] {
-            assert_eq!(state["charged"], resident.0, "{state}");
-        }
+        assert!(bytes(&warm, "charged") > FULL.0 / 2, "{warm}");
+        assert!(
+            bytes(&warm, "resident") <= bytes(&warm, "charged"),
+            "{warm}"
+        );
+        assert!(
+            bytes(&stolen, "resident") < bytes(&stolen, "charged"),
+            "{stolen}"
+        );
+        assert!(bytes(&shrunk, "charged") <= FLOOR.0, "{shrunk}");
     });
 }

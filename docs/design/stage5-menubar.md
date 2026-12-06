@@ -8,9 +8,9 @@ PLAN's predicate: a menu-bar icon shows the budget, footprint, pressure, and las
 
 Each line is a full snapshot, never a diff, so a client that misses lines loses nothing. The wire bytes are the `--events` `state` lines, `{"line":"state","seq":…}`, and the control thread serializes each line once for both outputs.
 
-The app reads these fields (`candidates` came with section 5): `seq`, `at`, `budget`, `full`, `floor`, `charged`, `footprint`, `pressure`, `paused`, `games`, and `last_resize`. Swift's `Decodable` skips unknown keys, so new fields do not break an older app, but a renamed or removed field does.
+The app reads these fields (`candidates` came with section 5): `seq`, `at`, `budget`, `full`, `floor`, `resident`, `footprint`, `pressure`, `paused`, `games`, and `last_resize`. Swift's `Decodable` skips unknown keys, so new fields do not break an older app, but a renamed or removed field does.
 
-The memory row reads "Holding 1.2 GiB (model) + 20 MiB". The first figure is `charged`, the model bytes the loader holds in RAM. The second is `footprint`, the kernel's `ri_phys_footprint`, which counts only anonymous and dirty memory and so leaves out the clean, file-backed model pages. Footprint alone read 0.0 GiB with 1.2 GiB of weights in RAM (#137). One table turns a `Cause` into menu text:
+The memory row reads "Holding 1.2 GiB (model) + 20 MiB". The first figure is `resident`, the bytes of the model's resident tensors that `mincore` finds in RAM. It is not `charged`, the bytes the loader counts against the budget: macOS can take clean pages the loader still charges, and with no hold client nothing reads them back. A scan costs 18–25 ms per GiB held, so a sampler thread runs it, not the control thread. It rests 100 times as long as the last scan took and at least 1 s, which keeps it near 1% of one core, and the control thread wakes it after each resize. The second figure is `footprint`, the kernel's `ri_phys_footprint`, which counts only anonymous and dirty memory and so leaves out the clean, file-backed model pages. Footprint alone read 0.0 GiB with 1.2 GiB of weights in RAM (#137). One table turns a `Cause` into menu text:
 
 | `cause.kind` | Menu text |
 |---|---|

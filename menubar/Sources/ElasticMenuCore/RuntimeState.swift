@@ -9,8 +9,8 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
     public let budget: UInt64
     public let full: UInt64
     public let floor: UInt64
-    /// Model bytes the runtime holds in RAM.
-    public let charged: UInt64
+    /// Model bytes the runtime holds that are in RAM, as `mincore` measures them.
+    public let resident: UInt64
     /// The runtime's own memory besides the model: the kernel's footprint leaves out mapped weights.
     public let footprint: UInt64
     public let pressure: Pressure
@@ -22,7 +22,7 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
     public let lastResize: Resize?
 
     private enum CodingKeys: String, CodingKey {
-        case seq, at, budget, full, floor, charged, footprint, pressure, paused, games, candidates
+        case seq, at, budget, full, floor, resident, footprint, pressure, paused, games, candidates
         case gamesFileError = "games_file_error"
         case lastResize = "last_resize"
     }
@@ -34,7 +34,7 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
         budget = try c.decode(UInt64.self, forKey: .budget)
         full = try c.decode(UInt64.self, forKey: .full)
         floor = try c.decode(UInt64.self, forKey: .floor)
-        charged = try c.decode(UInt64.self, forKey: .charged)
+        resident = try c.decode(UInt64.self, forKey: .resident)
         footprint = try c.decode(UInt64.self, forKey: .footprint)
         pressure = try c.decode(Pressure.self, forKey: .pressure)
         paused = try c.decode(Bool.self, forKey: .paused)
@@ -45,7 +45,7 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
     }
 
     public init(
-        seq: UInt64, at: Double, budget: UInt64, full: UInt64, floor: UInt64, charged: UInt64,
+        seq: UInt64, at: Double, budget: UInt64, full: UInt64, floor: UInt64, resident: UInt64,
         footprint: UInt64, pressure: Pressure, paused: Bool, games: [String], candidates: [Candidate],
         gamesFileError: String?, lastResize: Resize?
     ) {
@@ -54,7 +54,7 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
         self.budget = budget
         self.full = full
         self.floor = floor
-        self.charged = charged
+        self.resident = resident
         self.footprint = footprint
         self.pressure = pressure
         self.paused = paused
@@ -150,7 +150,7 @@ public extension RuntimeState {
     var rows: [String] {
         [
             "Budget \(gib(budget)) of \(gib(full)) GiB",
-            "Holding \(gib(charged)) GiB (model) + \(mib(footprint)) MiB",
+            "Holding \(gib(resident)) GiB (model) + \(mib(footprint)) MiB",
             "Memory pressure \(pressure.rawValue)",
             games.isEmpty ? "No games running" : "Playing \(games.joined(separator: ", "))",
             lastResize.map { "Last resize \($0.cause.menuText)" } ?? "No resize yet",
