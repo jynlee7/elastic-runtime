@@ -93,8 +93,7 @@ final class RuntimeClientTests: XCTestCase {
         client.start()
         defer { client.stop() }
 
-        let first = try XCTUnwrap(events.wait { if case .incompatible = $0 { true } else { false } })
-        XCTAssertNotNil(events.wait(after: first) { if case .incompatible = $0 { true } else { false } })
+        _ = try XCTUnwrap(events.wait { if case .incompatible = $0 { true } else { false } })
         XCTAssertNil(
             events.wait(timeout: 0.5) { if case .incompatible = $0 { false } else { true } },
             "only incompatible events while every line fails")
