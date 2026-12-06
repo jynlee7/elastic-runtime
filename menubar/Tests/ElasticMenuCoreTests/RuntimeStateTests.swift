@@ -105,6 +105,21 @@ final class RuntimeStateTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(RuntimeState.Cause.self, from: Data(#"{"kind":"new"}"#.utf8)))
     }
 
+    /// A cause added to the runtime after this app was built still decodes and shows (#63).
+    func testUnknownCauseKindDecodesAndRenders() throws {
+        var object = try fixtureObject()
+        var resize = try XCTUnwrap(object["last_resize"] as? [String: Any])
+        resize["cause"] = ["kind": "idle"]
+        object["last_resize"] = resize
+        XCTAssertEqual(try decode(object).rows.last, "Last resize shrank to 2.0 GiB (idle)")
+
+        resize["from"] = resize["to"]
+        resize["to"] = 6_442_450_944
+        resize["cause"] = ["kind": "request", "by": "someone"]
+        object["last_resize"] = resize
+        XCTAssertEqual(try decode(object).rows.last, "Last resize grew to 6.0 GiB (request)")
+    }
+
     func testGamesFileErrorIsShownUntilASaveWorks() throws {
         var object = try fixtureObject()
         object["games_file_error"] = "Permission denied (os error 13)"
