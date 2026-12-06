@@ -373,3 +373,46 @@ fn a_model_file_truncated_under_the_runtime_stops_it_with_an_error_naming_the_fi
         assert!(message.contains("changed since open"), "{message}");
     });
 }
+
+/// The menu shows `charged` as the model bytes the runtime holds, since `footprint` leaves out the
+/// mapped weights. So `charged` must match the bytes of the file that `mincore` finds in RAM, both
+/// once the warm pass fills the budget and after a shrink gives most of it back.
+#[test]
+fn the_charged_bytes_in_the_state_line_are_the_model_bytes_in_ram_after_a_warm_and_a_shrink() {
+    let model = model();
+    let loader = open(&model, FULL);
+    let events = TempFile::with_bytes(b"").unwrap();
+    let mut log = EventLog::create(Some(events.path()), model.path()).unwrap();
+    let (tx, inputs) = mpsc::channel();
+    let (stop, options) = (AtomicBool::new(false), options(false));
+    let publisher = Publisher::default();
+    let (loader, stop, options, publisher) = (&loader, &stop, &options, &publisher);
+    let last_state_when = |want: &dyn Fn(&Value) -> bool| {
+        let start = Instant::now();
+        loop {
+            let lines = lines(events.path());
+            if let Some(state) = states(&lines).last().filter(|s| want(s)) {
+                return (*state).clone();
+            }
+            assert!(start.elapsed() < Duration::from_secs(3), "no matching line");
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    thread::scope(|scope| {
+        let runtime = scope.spawn(move || run(loader, options, &inputs, &mut log, publisher, stop));
+        let _stop = Stop(stop);
+        let warm = last_state_when(&|s| s["warming"] == false && s["charged"].as_u64() > Some(0));
+        let warm_resident = loader.resident_bytes().unwrap();
+        tx.send(Msg::Pressure(PressureLevel::Critical)).unwrap();
+        let shrunk = last_state_when(&|s| s["budget"] == FLOOR.0);
+        let shrunk_resident = loader.resident_bytes().unwrap();
+        stop.store(true, Relaxed);
+        runtime.join().unwrap().unwrap();
+
+        assert!(warm["charged"].as_u64().unwrap() > FULL.0 / 2, "{warm}");
+        assert!(shrunk["charged"].as_u64().unwrap() <= FLOOR.0, "{shrunk}");
+        for (state, resident) in [(&warm, warm_resident), (&shrunk, shrunk_resident)] {
+            assert_eq!(state["charged"], resident.0, "{state}");
+        }
+    });
+}

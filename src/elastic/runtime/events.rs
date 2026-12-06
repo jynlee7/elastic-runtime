@@ -21,11 +21,20 @@ pub struct RuntimeState {
     pub seq: u64,
     #[serde(serialize_with = "unix_seconds")]
     pub at: SystemTime,
+    /// The loader's current budget for model bytes in RAM.
     pub budget: Bytes,
+    /// The budget with no game running.
     pub full: Bytes,
+    /// The budget while a game runs.
     pub floor: Bytes,
+    /// Model bytes the runtime holds in RAM: the loader's charge, warming tensors included. This
+    /// is the memory the runtime costs, and what the menu shows as held by the model.
     pub charged: Bytes,
+    /// The part of `charged` a shrink cannot evict yet: the pages of pinned and warming tensors.
     pub pinned: Bytes,
+    /// The kernel's `ri_phys_footprint` for this process: its anonymous and dirty memory. It
+    /// leaves out the mapped model, whose pages are clean and file-backed, so it is the runtime's
+    /// overhead on top of `charged`, not its total.
     pub footprint: Bytes,
     pub pressure: PressureLevel,
     pub paused: bool,
@@ -166,9 +175,9 @@ mod tests {
             budget: Bytes(2048 * MIB),
             full: Bytes(6144 * MIB),
             floor: Bytes(2048 * MIB),
-            charged: Bytes(512 * MIB),
+            charged: Bytes(1900 * MIB),
             pinned: Bytes(0),
-            footprint: Bytes(1536 * MIB),
+            footprint: Bytes(20 * MIB),
             pressure: PressureLevel::Warn,
             paused: false,
             games: vec!["Chess".into(), "Steam".into()],
