@@ -62,3 +62,15 @@ fn a_valid_json_path_gets_the_report_and_stdout_the_table() {
         "no table on stdout"
     );
 }
+
+#[test]
+fn a_pipe_json_path_gets_the_report() {
+    // `output()` hands the child a pipe for stdout, which takes writes but rejects truncation.
+    let out = serve_with_json(Path::new("/dev/stdout"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let report = &stdout[stdout.find("\n{").expect("no JSON on stdout") + 1..];
+    let report: serde_json::Value = serde_json::from_str(report).unwrap();
+    assert!(report.is_object(), "{report}");
+}
