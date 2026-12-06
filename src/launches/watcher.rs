@@ -14,7 +14,10 @@ use std::{
 
 use serde::{Serialize, Serializer};
 
-use super::{AppCategory, BundleInfo, enclosing_app, sys};
+use super::{
+    AppCategory, BundleInfo, enclosing_app,
+    sys::{self, Registration},
+};
 
 /// Time between process list scans. Apps take seconds to load, so this is the latency we pay.
 /// A quit is seen within one interval too: an exited pid leaves the list about 1 ms after exit.
@@ -25,6 +28,20 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// path, which misses a pid reused for another app between two scans; pids climb to 99999
 /// before wrapping, so that doesn't happen within one interval.
 const EXEC_WINDOW: Duration = Duration::from_secs(2);
+
+/// How long after a pid first appears we check it on every scan, while LaunchServices has not
+/// registered it. An app exec'd directly registers when it checks in, which took 3.9 s for a cold
+/// Blender, so one that registers within this window is reported at the next scan.
+const REGISTER_WINDOW: Duration = Duration::from_secs(10);
+
+/// How often we recheck a held-back pid otherwise, which bounds how late we report an app that
+/// registers after [`REGISTER_WINDOW`], or turns regular after registering as not regular.
+///
+/// Checking every held-back pid on every scan cost about 0.25 s of the watcher's CPU and 0.15 s
+/// of launchservicesd's per 30 s (4 not-regular pids, such as `storeuid` and
+/// `UserNotificationCenter`, and 25 `python3` processes). Each check of a registered pid is a
+/// round trip to launchservicesd, about 200 µs of the watcher's CPU.
+const HELD_BACK_RECHECK: Duration = Duration::from_secs(1);
 
 /// A foreground app's identity, resolved once from its bundle when its pid execs it.
 #[derive(Clone, Debug, Serialize)]
@@ -111,7 +128,7 @@ pub fn watch(
         Instant::now(),
         read_path,
         |pid, exe| app(pid, exe, &rules),
-        sys::is_registered_app,
+        sys::registration,
         at,
     );
     let baseline = AppsChanged {
@@ -136,7 +153,7 @@ pub fn watch(
                         Instant::now(),
                         read_path,
                         |pid, exe| app(pid, exe, &rules),
-                        sys::is_registered_app,
+                        sys::registration,
                         at,
                     );
                     if !events.is_empty() {
@@ -176,10 +193,12 @@ enum Role {
     /// Not the main executable of a foreground app's bundle.
     Other,
     /// A bundle's main executable that LaunchServices has not registered as a regular app. Not
-    /// reported. Rechecked on every scan for as long as it runs, since an app registers when it
-    /// checks in, which took 3.9 s for a cold Blender exec'd directly; a command-line tool such as
-    /// `python3` re-execing into `Python.app` never does.
-    Unregistered(App),
+    /// reported. Rechecked from `next_check` on, for as long as it runs: on every scan while it
+    /// is unregistered and within [`REGISTER_WINDOW`], since an app exec'd directly registers
+    /// when it checks in (a command-line tool such as `python3` re-execing into `Python.app`
+    /// never does), and every [`HELD_BACK_RECHECK`] after that or once it is registered as not
+    /// regular.
+    HeldBack { app: App, next_check: Instant },
     /// A registered process of a foreground app's bundle. The bundle's launch and quit are
     /// reported from these; see [`by_bundle`].
     App(App),
@@ -213,10 +232,11 @@ fn running(seen: &Seen) -> Vec<App> {
 /// stamped `at`, as [`by_bundle`] folds them from the pids' changes. Quits of pids that left the
 /// list come first, then each pid in order: the quit of an app it stopped being, then the launch
 /// of the app it became. `read` is called only for pids first seen within [`EXEC_WINDOW`];
-/// `resolve` for each new or changed path. A resolved app's pid counts once `registered` says
-/// LaunchServices knows it, checked on each scan until it does, with no time limit. Beyond new or
-/// changed paths, `registered` is called only for those held-back pids, so a scan costs one
-/// lookup (about 2 µs) per held-back pid still running.
+/// `resolve` for each new or changed path. A resolved app's pid counts once `registration` says
+/// LaunchServices registered it as a regular app, checked until it does, with no time limit: on
+/// each scan while it is unregistered and within [`REGISTER_WINDOW`] of first being seen, and
+/// every [`HELD_BACK_RECHECK`] otherwise. Beyond new or changed paths, `registration` is called
+/// only for those held-back pids.
 ///
 /// Comparing paths, not just pids, matters because launchd starts an app as `xpcproxy` and
 /// then execs the app's executable in the same pid about 40 ms later. A scan that lands in
@@ -227,7 +247,7 @@ fn update(
     now: Instant,
     mut read: impl FnMut(libc::pid_t) -> Option<PathBuf>,
     mut resolve: impl FnMut(libc::pid_t, &Path) -> Option<App>,
-    mut registered: impl FnMut(libc::pid_t) -> bool,
+    mut registration: impl FnMut(libc::pid_t) -> Registration,
     at: SystemTime,
 ) -> Vec<AppEvent> {
     pids.sort_unstable();
@@ -247,7 +267,7 @@ fn update(
     for pid in pids {
         let first_seen = match seen.get_mut(&pid) {
             Some(proc) if now - proc.first_seen >= EXEC_WINDOW => {
-                events.extend(promote(proc, pid, &mut registered, at));
+                events.extend(promote(proc, pid, &mut registration, now, at));
                 continue;
             }
             Some(proc) => proc.first_seen,
@@ -257,7 +277,7 @@ fn update(
         if let Some(proc) = seen.get_mut(&pid)
             && proc.exe == exe
         {
-            events.extend(promote(proc, pid, &mut registered, at));
+            events.extend(promote(proc, pid, &mut registration, now, at));
             continue;
         }
         if let Some(Proc {
@@ -269,23 +289,18 @@ fn update(
         }
         let role = match resolve(pid, &exe) {
             None => Role::Other,
-            Some(app) if registered(pid) => {
-                events.push(AppEvent::Launch {
-                    at,
-                    app: app.clone(),
-                });
-                Role::App(app)
-            }
-            Some(app) => Role::Unregistered(app),
-        };
-        seen.insert(
-            pid,
-            Proc {
-                exe,
-                first_seen,
-                role,
+            Some(app) => Role::HeldBack {
+                app,
+                next_check: now,
             },
-        );
+        };
+        let mut proc = Proc {
+            exe,
+            first_seen,
+            role,
+        };
+        events.extend(promote(&mut proc, pid, &mut registration, now, at));
+        seen.insert(pid, proc);
     }
     by_bundle(apps, events, at)
 }
@@ -336,17 +351,26 @@ fn by_bundle(apps: &mut Apps, events: Vec<AppEvent>, at: SystemTime) -> Vec<AppE
     quits
 }
 
-/// The launch of the app `proc` holds back, if LaunchServices has now registered `pid`.
+/// The launch of the app `proc` holds back, if its check is due at `now` and LaunchServices has
+/// now registered `pid` as a regular app.
 fn promote(
     proc: &mut Proc,
     pid: libc::pid_t,
-    registered: impl FnOnce(libc::pid_t) -> bool,
+    registration: impl FnOnce(libc::pid_t) -> Registration,
+    now: Instant,
     at: SystemTime,
 ) -> Option<AppEvent> {
-    let Role::Unregistered(app) = &proc.role else {
+    let Role::HeldBack { app, next_check } = &mut proc.role else {
         return None;
     };
-    if !registered(pid) {
+    if now < *next_check {
+        return None;
+    }
+    let registration = registration(pid);
+    if registration != Registration::Regular {
+        if registration == Registration::NotRegular || now - proc.first_seen >= REGISTER_WINDOW {
+            *next_check = now + HELD_BACK_RECHECK;
+        }
         return None;
     }
     let app = app.clone();
@@ -424,8 +448,12 @@ mod tests {
         seen: Seen,
         start: Instant,
         reads: usize,
-        /// Pids LaunchServices has not registered. Every other pid is registered.
+        /// Calls to the registration lookup.
+        lookups: usize,
+        /// Pids LaunchServices has not registered.
         unregistered: Vec<libc::pid_t>,
+        /// Pids registered with a non-regular activation policy. Every other pid is regular.
+        not_regular: Vec<libc::pid_t>,
     }
 
     impl Scans {
@@ -434,7 +462,9 @@ mod tests {
                 seen: Seen::default(),
                 start: Instant::now(),
                 reads: 0,
+                lookups: 0,
                 unregistered: Vec::new(),
+                not_regular: Vec::new(),
             }
         }
 
@@ -454,10 +484,20 @@ mod tests {
             };
             let rules = GameRules::default();
             let resolve = |pid, exe: &Path| app(pid, exe, &rules);
-            let unregistered = &self.unregistered;
-            let registered = |pid| !unregistered.contains(&pid);
+            let (unregistered, not_regular) = (&self.unregistered, &self.not_regular);
+            let lookups = &mut self.lookups;
+            let registration = |pid| {
+                *lookups += 1;
+                if unregistered.contains(&pid) {
+                    Registration::None
+                } else if not_regular.contains(&pid) {
+                    Registration::NotRegular
+                } else {
+                    Registration::Regular
+                }
+            };
             let at = SystemTime::now();
-            update(&mut self.seen, pids, now, read, resolve, registered, at)
+            update(&mut self.seen, pids, now, read, resolve, registration, at)
                 .into_iter()
                 .map(|event| match event {
                     AppEvent::Launch { app, .. } => ("launch", app),
@@ -820,6 +860,78 @@ mod tests {
         assert_eq!(scans.events(600_000, &[(7, Some(CHESS))]), []);
         assert_eq!(scans.running(), []);
         assert_eq!(scans.events(600_100, &[]), []);
+    }
+
+    #[test]
+    fn unregistered_pid_is_checked_on_every_scan_then_once_a_second() {
+        let mut scans = Scans::new();
+        scans.unregistered = vec![7];
+        for ms in (0..10_000).step_by(100) {
+            assert_eq!(scans.events(ms, &[(7, Some(CHESS))]), []);
+        }
+        assert_eq!(scans.lookups, 100);
+        for ms in (10_000..20_000).step_by(100) {
+            assert_eq!(scans.events(ms, &[(7, Some(CHESS))]), []);
+        }
+        assert_eq!(scans.lookups, 110);
+    }
+
+    #[test]
+    fn pid_registering_after_the_register_window_is_reported_within_a_second() {
+        let mut scans = Scans::new();
+        scans.unregistered = vec![7];
+        for ms in (0..=30_000).step_by(100) {
+            scans.events(ms, &[(7, Some(CHESS))]);
+        }
+        scans.unregistered.clear();
+        let launched = (30_100..=31_000)
+            .step_by(100)
+            .find(|&ms| !scans.at(ms, &[(7, Some(CHESS))]).is_empty());
+        assert!(
+            launched.is_some_and(|ms| ms - 30_000 <= 1000),
+            "{launched:?}"
+        );
+    }
+
+    #[test]
+    fn not_regular_pid_is_checked_once_a_second() {
+        let mut scans = Scans::new();
+        scans.not_regular = vec![7];
+        for ms in (0..=10_000).step_by(100) {
+            assert_eq!(scans.events(ms, &[(7, Some(CHESS))]), []);
+        }
+        assert_eq!(scans.lookups, 11);
+        assert_eq!(scans.running(), []);
+    }
+
+    #[test]
+    fn not_regular_pid_turning_regular_is_reported_within_a_second() {
+        let mut scans = Scans::new();
+        scans.not_regular = vec![7];
+        for ms in (0..=5000).step_by(100) {
+            scans.events(ms, &[(7, Some(CHESS))]);
+        }
+        scans.not_regular.clear();
+        let launched = (5100..=6000)
+            .step_by(100)
+            .find(|&ms| !scans.at(ms, &[(7, Some(CHESS))]).is_empty());
+        assert!(launched.is_some_and(|ms| ms - 5000 <= 1000), "{launched:?}");
+        assert_eq!(scans.running(), chess(7));
+    }
+
+    #[test]
+    fn pid_registering_as_not_regular_after_the_exec_window_is_checked_once_a_second() {
+        let mut scans = Scans::new();
+        scans.unregistered = vec![7];
+        scans.events(0, &[(7, Some(CHESS))]);
+        scans.events(3000, &[(7, Some(CHESS))]);
+        scans.unregistered.clear();
+        scans.not_regular = vec![7];
+        let lookups = scans.lookups;
+        for ms in (3100..=5000).step_by(100) {
+            assert_eq!(scans.events(ms, &[(7, Some(CHESS))]), []);
+        }
+        assert_eq!(scans.lookups - lookups, 2);
     }
 
     #[test]

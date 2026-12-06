@@ -22,7 +22,9 @@
 //! notification's threading contract). `python3` re-execs into `Python.app`'s main executable
 //! and never registers, so a script is not an app launch. Registration can lag the exec by
 //! seconds for an app exec'd directly (not through `open` or the Dock), so an unregistered pid
-//! is rechecked on every scan until it registers or exits.
+//! is rechecked until it registers or exits: on every scan for its first 10 s, then once a
+//! second. A pid registered with a non-regular activation policy, such as `storeuid`, costs a
+//! round trip to launchservicesd per check, so it is rechecked once a second from the start.
 //!
 //! # What counts as a game
 //!
