@@ -9,6 +9,9 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
     public let budget: UInt64
     public let full: UInt64
     public let floor: UInt64
+    /// Model bytes the runtime holds in RAM.
+    public let charged: UInt64
+    /// The runtime's own memory besides the model: the kernel's footprint leaves out mapped weights.
     public let footprint: UInt64
     public let pressure: Pressure
     public let paused: Bool
@@ -19,7 +22,7 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
     public let lastResize: Resize?
 
     private enum CodingKeys: String, CodingKey {
-        case seq, at, budget, full, floor, footprint, pressure, paused, games, candidates
+        case seq, at, budget, full, floor, charged, footprint, pressure, paused, games, candidates
         case gamesFileError = "games_file_error"
         case lastResize = "last_resize"
     }
@@ -31,6 +34,7 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
         budget = try c.decode(UInt64.self, forKey: .budget)
         full = try c.decode(UInt64.self, forKey: .full)
         floor = try c.decode(UInt64.self, forKey: .floor)
+        charged = try c.decode(UInt64.self, forKey: .charged)
         footprint = try c.decode(UInt64.self, forKey: .footprint)
         pressure = try c.decode(Pressure.self, forKey: .pressure)
         paused = try c.decode(Bool.self, forKey: .paused)
@@ -41,15 +45,16 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
     }
 
     public init(
-        seq: UInt64, at: Double, budget: UInt64, full: UInt64, floor: UInt64, footprint: UInt64,
-        pressure: Pressure, paused: Bool, games: [String], candidates: [Candidate], gamesFileError: String?,
-        lastResize: Resize?
+        seq: UInt64, at: Double, budget: UInt64, full: UInt64, floor: UInt64, charged: UInt64,
+        footprint: UInt64, pressure: Pressure, paused: Bool, games: [String], candidates: [Candidate],
+        gamesFileError: String?, lastResize: Resize?
     ) {
         self.seq = seq
         self.at = at
         self.budget = budget
         self.full = full
         self.floor = floor
+        self.charged = charged
         self.footprint = footprint
         self.pressure = pressure
         self.paused = paused
@@ -145,7 +150,7 @@ public extension RuntimeState {
     var rows: [String] {
         [
             "Budget \(gib(budget)) of \(gib(full)) GiB",
-            "Footprint \(gib(footprint)) GiB",
+            "Holding \(gib(charged)) GiB (model) + \(mib(footprint)) MiB",
             "Memory pressure \(pressure.rawValue)",
             games.isEmpty ? "No games running" : "Playing \(games.joined(separator: ", "))",
             lastResize.map { "Last resize \($0.cause.menuText)" } ?? "No resize yet",
@@ -160,6 +165,8 @@ public extension RuntimeState {
 }
 
 public func gib(_ bytes: UInt64) -> String { String(format: "%.1f", Double(bytes) / 1_073_741_824) }
+
+public func mib(_ bytes: UInt64) -> String { String(format: "%.0f", Double(bytes) / 1_048_576) }
 
 /// Splits a byte stream into newline-terminated lines and keeps a partial tail between reads.
 public struct LineSplitter {
