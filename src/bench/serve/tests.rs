@@ -37,6 +37,16 @@ fn a_run_inside_every_bound_passes() {
     assert_eq!(failed(&passing()), []);
 }
 
+/// The CLI accepts budgets up to 2^64 - 2^20 bytes, past `u64::MAX` once the slack is added.
+#[test]
+fn the_largest_budget_fails_only_the_file_ratio() {
+    let m = Measured {
+        budget: Bytes(u64::MAX - MIB + 1),
+        ..passing()
+    };
+    assert_eq!(failed(&m), [Check::FileRatio]);
+}
+
 type Break = fn(&mut Measured);
 
 #[test]

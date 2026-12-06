@@ -588,7 +588,12 @@ pub struct Step {
 impl Step {
     /// `budget + still_pinned + 2 MiB`, the bound after `set_budget` returns.
     pub fn bound(&self) -> Bytes {
-        Bytes(self.to.0 + self.still_pinned.0 + RESIDENT_SLACK.0)
+        Bytes(
+            self.to
+                .0
+                .saturating_add(self.still_pinned.0)
+                .saturating_add(RESIDENT_SLACK.0),
+        )
     }
 
     /// How far the quiescent `mincore` read over [`Step::bound`].

@@ -321,3 +321,40 @@ fn stealing_stays_inside_the_hot_set() {
         );
     }
 }
+
+fn step(to: u64, still_pinned: u64) -> Step {
+    let frozen = Frozen {
+        resident: Bytes(0),
+        held_ms: 0.0,
+        scans: 2,
+    };
+    Step {
+        at_ms: 0.0,
+        to: Bytes(to),
+        took_ms: 0.0,
+        met_deadline: true,
+        charged_after: Bytes(0),
+        still_pinned: Bytes(still_pinned),
+        concurrent: Bytes(0),
+        frozen,
+        frozen_first: false,
+        in_flight: None,
+        in_flight_bound: Bytes(0),
+        gate_wait_ms: 0.0,
+        quiescent: Bytes(0),
+        quiescent_charged: Bytes(0),
+        quiescent_pinned: Bytes(0),
+        pressure: PressureLevel::Normal,
+        swap_used: Bytes(0),
+    }
+}
+
+#[test]
+fn bound_saturates_where_either_addition_overflows() {
+    // Adding `still_pinned` overflows: the first sum is `u64::MAX`, and so is the second.
+    assert_eq!(step(u64::MAX, 1).bound(), Bytes(u64::MAX));
+    // Adding `still_pinned` fits, and only adding `RESIDENT_SLACK` overflows.
+    assert_eq!(step(u64::MAX - 1, 0).bound(), Bytes(u64::MAX));
+    // Below the edge nothing saturates.
+    assert_eq!(step(MIB, MIB).bound(), Bytes(2 * MIB + RESIDENT_SLACK.0));
+}

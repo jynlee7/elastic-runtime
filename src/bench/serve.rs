@@ -234,7 +234,7 @@ pub fn criteria(m: &Measured) -> Vec<Criterion> {
         at_most(
             Check::Resident,
             mib(m.max_resident),
-            mib(Bytes(m.budget.0 + RESIDENT_SLACK.0)),
+            mib(Bytes(m.budget.0.saturating_add(RESIDENT_SLACK.0))),
         ),
         at_most(Check::Charged, mib(m.max_charged), mib(m.budget)),
         at_most(

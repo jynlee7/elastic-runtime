@@ -82,16 +82,21 @@ impl Shortfall {
     /// How much memory must be freed. Each byte freed, whether a process's resident memory or
     /// its swapped memory, lowers `swap_used + displaced` by one.
     pub fn over_by(&self) -> Bytes {
-        Bytes((self.swap_used.0 + self.displaced.0).saturating_sub(self.ram.0))
+        Bytes(
+            self.swap_used
+                .0
+                .saturating_add(self.displaced.0)
+                .saturating_sub(self.ram.0),
+        )
     }
 }
 
 /// `Ok` when the machine can hold the session, else how far it is over.
 pub fn decide(machine: &Machine, session: &Session) -> Result<(), Shortfall> {
-    let demand = Bytes(session.budget.0 + session.alloc.0);
+    let demand = Bytes(session.budget.0.saturating_add(session.alloc.0));
     let displaced = Bytes(demand.0.saturating_sub(machine.cheap_room.0));
     let swap_ceiling = Bytes(machine.ram.0.saturating_sub(displaced.0));
-    if machine.swap_used.0 + displaced.0 > machine.ram.0 {
+    if machine.swap_used.0.saturating_add(displaced.0) > machine.ram.0 {
         Err(Shortfall {
             demand,
             displaced,
@@ -309,6 +314,21 @@ mod tests {
         let got = decide(&machine(14030, 119), &session(5120, 4096)).unwrap_err();
         assert_eq!(got.displaced, Bytes((9216 - 119) * MIB));
         assert_eq!(got.swap_ceiling, Bytes((RAM - 9216 + 119) * MIB));
+    }
+
+    /// The CLI accepts sizes up to 2^64 - 2^20 bytes, so `budget + alloc` can pass `u64::MAX`.
+    #[test]
+    fn a_session_past_u64_max_is_refused() {
+        let largest = Bytes(u64::MAX - MIB + 1);
+        for alloc in [largest, Bytes(4096 * MIB)] {
+            let s = Session {
+                budget: largest,
+                alloc,
+            };
+            let got = decide(&machine(2048, 1024), &s).unwrap_err();
+            assert_eq!(got.demand, Bytes(u64::MAX));
+            assert_eq!(got.over_by(), Bytes(u64::MAX - RAM * MIB));
+        }
     }
 
     /// A session larger than RAM is refused even with no swap in use.
