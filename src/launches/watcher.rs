@@ -235,8 +235,8 @@ fn running(seen: &Seen) -> Vec<App> {
 /// `resolve` for each new or changed path. A resolved app's pid counts once `registration` says
 /// LaunchServices registered it as a regular app, checked until it does, with no time limit: on
 /// each scan while it is unregistered and within [`REGISTER_WINDOW`] of first being seen, and
-/// every [`HELD_BACK_RECHECK`] otherwise. Beyond new or changed paths, `registration` is called
-/// only for those held-back pids.
+/// every [`HELD_BACK_RECHECK`] otherwise, and at once when a counted pid of its bundle quits.
+/// Beyond new or changed paths, `registration` is called only for those held-back pids.
 ///
 /// Comparing paths, not just pids, matters because launchd starts an app as `xpcproxy` and
 /// then execs the app's executable in the same pid about 40 ms later. A scan that lands in
@@ -301,6 +301,32 @@ fn update(
         };
         events.extend(promote(&mut proc, pid, &mut registration, now, at));
         seen.insert(pid, proc);
+    }
+    // A held-back pid waiting for its next check may be the game a launcher handed off to, so
+    // check it now when a counted pid of its bundle quits. Otherwise the bundle would quit and
+    // launch again up to a [`HELD_BACK_RECHECK`] later while the game kept running.
+    let quit: Vec<PathBuf> = events
+        .iter()
+        .filter_map(|event| match event {
+            AppEvent::Quit { app, .. } => Some(app.path.clone()),
+            AppEvent::Launch { .. } => None,
+        })
+        .collect();
+    if !quit.is_empty() {
+        let mut waiting: Vec<(libc::pid_t, &mut Proc)> = seen
+            .iter_mut()
+            .filter_map(|(&pid, proc)| match &proc.role {
+                Role::HeldBack { app, .. } if quit.contains(&app.path) => Some((pid, proc)),
+                _ => None,
+            })
+            .collect();
+        waiting.sort_unstable_by_key(|&(pid, _)| pid);
+        for (pid, proc) in waiting {
+            if let Role::HeldBack { next_check, .. } = &mut proc.role {
+                *next_check = now;
+            }
+            events.extend(promote(proc, pid, &mut registration, now, at));
+        }
     }
     by_bundle(apps, events, at)
 }
@@ -814,6 +840,27 @@ mod tests {
         let id = || "test.game".to_owned();
         assert_eq!(early, [vec![], vec![("launch", 9, id())]]);
         assert_eq!(handoff, []);
+        assert_eq!(quit, [("quit", 9, id())]);
+    }
+
+    #[test]
+    fn launcher_exiting_while_its_game_waits_for_its_next_check_is_one_launch() {
+        let (bundle, procs) = bundled_launcher("launcher-handoff-held-back");
+        let [_, launcher, game] = procs.each_ref().map(|(p, e)| (*p, e.as_deref()));
+        let mut scans = Scans::new();
+        scans.not_regular = vec![10];
+        let early = [
+            scans.events(0, &[]),
+            scans.events(100, &[launcher]),
+            scans.events(200, &[launcher, game]),
+        ];
+        scans.not_regular.clear();
+        let handoff = [scans.events(300, &[game]), scans.events(1300, &[game])];
+        let quit = scans.events(1400, &[]);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        let id = || "test.game".to_owned();
+        assert_eq!(early, [vec![], vec![("launch", 9, id())], vec![]]);
+        assert_eq!(handoff, [vec![], vec![]]);
         assert_eq!(quit, [("quit", 9, id())]);
     }
 
