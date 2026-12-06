@@ -222,3 +222,14 @@ fn free_pages_stay_live_after_rate_limit_window_is_spent() {
     }
     panic!("free rose by only {rises_mib:?} MiB within 100 ms of freeing 512 MiB");
 }
+
+/// Issue #55: once the window is spent, `host_statistics64` repeats its last snapshot, and
+/// `SystemMemory` must say so. 30 reads in a row span at most two windows, one of them gets at
+/// least 15, and a window serves at most 10 live, so some read here repeats the one before it.
+#[test]
+fn repeated_snapshot_is_marked_cached() {
+    let cached = (0..30)
+        .filter(|_| SystemMemory::read().unwrap().cached)
+        .count();
+    assert!(cached > 0, "no read of 30 was marked cached");
+}

@@ -5,7 +5,10 @@
 
 mod sys;
 
-use std::io;
+use std::{
+    io,
+    sync::{Mutex, PoisonError},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +61,12 @@ pub struct Swap {
 }
 
 /// A snapshot of system memory. The page counts use `vm_stat`'s conventions.
+///
+/// `free`, `speculative`, `purgeable`, `swap` and `pressure` come from sysctls and are always
+/// live. `active`, `inactive`, `wired` and `compressor` have no sysctl and come from
+/// `host_statistics64`, which the kernel rate-limits for third-party processes: each global
+/// 1-second window serves 2 to 10 live reads, and later reads get the last cached snapshot.
+/// `cached` marks such a reading.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct SystemMemory {
     pub page_size: Bytes,
@@ -73,36 +82,66 @@ pub struct SystemMemory {
     pub purgeable: Pages,
     pub swap: Swap,
     pub pressure: PressureLevel,
+    /// The `host_statistics64` counters (`active`, `inactive`, `wired`, `compressor`) repeat the
+    /// previous read in this process exactly, down to the system-wide fault count, so they are a
+    /// cached snapshot up to a second old.
+    pub cached: bool,
 }
+
+/// The `host_statistics64` counters a reading keeps, plus the system-wide fault count, which
+/// grows between any two live reads on a running system.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VmCounters {
+    active: u32,
+    inactive: u32,
+    wired: u32,
+    compressor: u32,
+    faults: u64,
+}
+
+/// The counters of the last `host_statistics64` reply, to spot a repeated (cached) one. The rate
+/// limit is system-wide, so one record per process is enough.
+static LAST_VM: Mutex<Option<VmCounters>> = Mutex::new(None);
 
 impl SystemMemory {
     pub fn read() -> Result<Self> {
         let vm = sys::vm_info()?;
+        let counters = VmCounters {
+            active: vm.active_count,
+            inactive: vm.inactive_count,
+            wired: vm.wire_count,
+            compressor: vm.compressor_page_count,
+            faults: vm.faults,
+        };
+        let previous = LAST_VM
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(counters);
         let swap = sys::swap_usage()?;
         let pages = |count: u32| Pages(u64::from(count));
         Ok(Self {
             page_size: Bytes(sys::page_size()?),
             total: Bytes(sys::mem_size()?),
-            free: pages(vm.free_count.saturating_sub(vm.speculative_count)),
-            active: pages(vm.active_count),
-            inactive: pages(vm.inactive_count),
-            speculative: pages(vm.speculative_count),
-            wired: pages(vm.wire_count),
-            compressor: pages(vm.compressor_page_count),
-            purgeable: pages(vm.purgeable_count),
+            free: pages(sys::page_count(c"vm.page_free_count")?),
+            active: pages(counters.active),
+            inactive: pages(counters.inactive),
+            speculative: pages(sys::page_count(c"vm.page_speculative_count")?),
+            wired: pages(counters.wired),
+            compressor: pages(counters.compressor),
+            purgeable: pages(sys::page_count(c"vm.page_purgeable_count")?),
             swap: Swap {
                 used: Bytes(swap.used),
                 total: Bytes(swap.total),
             },
             pressure: PressureLevel::try_from(sys::pressure_level()?)?,
+            cached: previous == Some(counters),
         })
     }
 }
 
 /// Memory the kernel can hand out without evicting anything: free, speculative and purgeable
-/// pages. Read from the `vm.page_*_count` sysctls, so it is live, where [`SystemMemory::read`]
-/// can repeat a snapshot up to a second old (`host_statistics64` is rate-limited for
-/// third-party processes). The three counters are read one after another, not atomically.
+/// pages. Read from the `vm.page_*_count` sysctls, so it is live. The three counters are read
+/// one after another, not atomically.
 pub fn cheap_room() -> Result<Bytes> {
     let pages = [
         sys::page_count(c"vm.page_free_count")?,
