@@ -280,7 +280,7 @@ fn update(
     for pid in pids {
         let first_seen = match seen.get_mut(&pid) {
             Some(proc) if now - proc.first_seen >= EXEC_WINDOW => {
-                events.extend(promote(proc, pid, &mut registration, now, at, false));
+                events.extend(promote(proc, pid, &mut registration, apps, now, at));
                 continue;
             }
             Some(proc) => proc.first_seen,
@@ -290,7 +290,7 @@ fn update(
         if let Some(proc) = seen.get_mut(&pid)
             && proc.exe == exe
         {
-            events.extend(promote(proc, pid, &mut registration, now, at, false));
+            events.extend(promote(proc, pid, &mut registration, apps, now, at));
             continue;
         }
         if let Some(Proc {
@@ -313,13 +313,12 @@ fn update(
             first_seen,
             role,
         };
-        events.extend(promote(&mut proc, pid, &mut registration, now, at, false));
+        events.extend(promote(&mut proc, pid, &mut registration, apps, now, at));
         seen.insert(pid, proc);
     }
     // A held-back pid waiting for its next check may be the game a launcher handed off to, so
-    // check it now when a counted pid of its bundle quits, and count it if it is regular, even
-    // still launching. Otherwise the bundle would quit and launch again up to a
-    // [`HELD_BACK_RECHECK`] or [`LAUNCHING_SETTLE`] later while the game kept running.
+    // check it now when a counted pid of its bundle quits. Otherwise the bundle would quit and
+    // launch again up to a [`HELD_BACK_RECHECK`] later while the game kept running.
     let quit: Vec<PathBuf> = events
         .iter()
         .filter_map(|event| match event {
@@ -340,7 +339,7 @@ fn update(
             if let Role::HeldBack { next_check, .. } = &mut proc.role {
                 *next_check = now;
             }
-            events.extend(promote(proc, pid, &mut registration, now, at, true));
+            events.extend(promote(proc, pid, &mut registration, apps, now, at));
         }
     }
     by_bundle(apps, events, at)
@@ -394,15 +393,19 @@ fn by_bundle(apps: &mut Apps, events: Vec<AppEvent>, at: SystemTime) -> Vec<AppE
 
 /// The launch of the app `proc` holds back, if its check is due at `now` and LaunchServices has
 /// now registered `pid` as a regular app that finished launching, or has read it as regular and
-/// launching for [`LAUNCHING_SETTLE`]. `handoff` counts a launching pid at once, for a bundle
-/// that is already running.
+/// launching for [`LAUNCHING_SETTLE`].
+///
+/// A launching pid counts at once when its bundle is already running in `apps`. That reports no
+/// launch, and it keeps the bundle running when a launcher exits while its game is still
+/// launching. Checking the game only on the scan the launcher quits is not enough: LaunchServices
+/// read such a game as unregistered for about 10 ms as its launcher exited.
 fn promote(
     proc: &mut Proc,
     pid: libc::pid_t,
     registration: impl FnOnce(libc::pid_t) -> Registration,
+    apps: &Apps,
     now: Instant,
     at: SystemTime,
-    handoff: bool,
 ) -> Option<AppEvent> {
     let Role::HeldBack {
         app,
@@ -419,7 +422,7 @@ fn promote(
         Registration::Regular => {}
         Registration::Launching => {
             let since = *launching_since.get_or_insert(now);
-            if !handoff && now - since < LAUNCHING_SETTLE {
+            if !apps.contains_key(&app.path) && now - since < LAUNCHING_SETTLE {
                 return None;
             }
         }
@@ -1001,6 +1004,32 @@ mod tests {
         let id = || "test.game".to_owned();
         assert_eq!(early, [vec![], vec![("launch", 9, id())]]);
         assert_eq!(handoff, [vec![], vec![]]);
+        assert_eq!(quit, [("quit", 9, id())]);
+    }
+
+    /// LaunchServices read a launching game as unregistered for about 10 ms right as its launcher
+    /// exited, in a run through `open`.
+    #[test]
+    fn launching_game_read_as_unregistered_as_its_launcher_exits_is_one_launch() {
+        let (bundle, procs) = bundled_launcher("launcher-handoff-unregistered");
+        let [_, launcher, game] = procs.each_ref().map(|(p, e)| (*p, e.as_deref()));
+        let mut scans = Scans::new();
+        scans.launching = vec![10];
+        scans.events(0, &[]);
+        let early = [100, 200].map(|ms| scans.events(ms, &[launcher, game]));
+        scans.unregistered = vec![10];
+        let mut handoff = vec![scans.events(300, &[game])];
+        scans.unregistered.clear();
+        handoff.extend(
+            (400..=1200)
+                .step_by(100)
+                .map(|ms| scans.events(ms, &[game])),
+        );
+        let quit = scans.events(1300, &[]);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        let id = || "test.game".to_owned();
+        assert_eq!(early, [vec![("launch", 9, id())], vec![]]);
+        assert_eq!(handoff.concat(), []);
         assert_eq!(quit, [("quit", 9, id())]);
     }
 
