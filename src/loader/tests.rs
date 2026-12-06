@@ -73,8 +73,8 @@ impl Fixture {
     }
 
     fn open(&self, budget: u64) -> Loader {
-        // SAFETY: the fixture's file is this test's own. Only `audit_reports_a_truncated_file`
-        // changes it, and it never reads through the mapping afterwards.
+        // SAFETY: the fixture's file is this test's own. The tests that cut it never read through
+        // the mapping afterwards.
         unsafe {
             Loader::open(
                 self.file.path(),
@@ -681,6 +681,31 @@ fn audit_reports_a_truncated_file() {
         .unwrap();
     let err = loader.audit().unwrap_err();
     assert!(err.to_string().contains("changed since open"), "{err}");
+}
+
+#[test]
+fn a_guards_pread_returns_the_files_bytes_and_fails_once_the_file_is_cut() {
+    let fx = Fixture::new();
+    let loader = fx.open(BUDGET);
+    let id = fx.index.by_name("blk.0.attn_q.weight").unwrap();
+    let guard = loader.get(id).unwrap();
+    // A buffer that does not divide the tensor, so the last chunk is short.
+    let mut buf = vec![0u8; 3 * PAGE_SIZE as usize + 1];
+    let mut read = Vec::new();
+    guard
+        .read_chunks(&mut buf, |chunk| read.extend_from_slice(chunk))
+        .unwrap();
+    assert!(read == fx.expected(id), "the chunks differ from the file");
+    // The cut lands while the guard is live, as it can under `run --hold`. A read of the guard's
+    // bytes here would raise SIGBUS.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(fx.file.path())
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    let err = guard.read_chunks(&mut buf, |_| ()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof, "{err}");
 }
 
 /// Starts `workers` threads that each make `gets` random gets among `ids`, comparing every byte.
