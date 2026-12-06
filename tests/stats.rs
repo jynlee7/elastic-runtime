@@ -1,4 +1,7 @@
-use std::process::Command;
+use std::{
+    process::Command,
+    time::{Duration, Instant},
+};
 
 use elastic::stats::{Bytes, PressureLevel, SystemMemory, self_footprint};
 
@@ -162,4 +165,60 @@ fn self_footprint_tracks_touched_memory() {
         (0.9..1.2).contains(&(grew / SIZE as f64)),
         "footprint grew {grew} bytes for {SIZE} touched"
     );
+}
+
+/// Reads `SystemMemory` more often than one rate-limit window serves live (at most 10), so the
+/// next `host_statistics64` read in this window returns the cached snapshot.
+fn spend_rate_limit_window() {
+    for _ in 0..12 {
+        SystemMemory::read().unwrap();
+    }
+}
+
+/// Issue #55: with the window spent, `free` must still be live. The test maps 512 MiB, fills it,
+/// spends the window, unmaps it, and requires `free` to rise by at least half the region within
+/// 100 ms. Other processes can take freed pages first, so a miss is retried.
+#[test]
+fn free_pages_stay_live_after_rate_limit_window_is_spent() {
+    let _serial = MEMORY_CHURN.lock().unwrap_or_else(|e| e.into_inner());
+    const SIZE: usize = 512 << 20;
+    let mut rises_mib = Vec::new();
+    for _attempt in 0..3 {
+        // SAFETY: a fresh anonymous private mapping, checked against MAP_FAILED.
+        let region = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                SIZE,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_ANON | libc::MAP_PRIVATE,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(region, libc::MAP_FAILED);
+        // SAFETY: `region` is SIZE writable bytes that nothing else references.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(region.cast::<u8>(), SIZE) };
+        // Non-zero, varying bytes so the compressor cannot make the pages free.
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(31) ^ 0xA5;
+        }
+        std::hint::black_box(&bytes);
+
+        spend_rate_limit_window();
+        let before = SystemMemory::read().unwrap();
+        // SAFETY: unmaps exactly the region mapped above; `bytes` is not used after this.
+        assert_eq!(unsafe { libc::munmap(region, SIZE) }, 0);
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let mut rise = 0;
+        while Instant::now() < deadline {
+            let now = SystemMemory::read().unwrap();
+            rise = rise.max(now.free.0.saturating_sub(before.free.0) * now.page_size.0);
+        }
+        if rise >= (SIZE / 2) as u64 {
+            return;
+        }
+        rises_mib.push(rise >> 20);
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    panic!("free rose by only {rises_mib:?} MiB within 100 ms of freeing 512 MiB");
 }
