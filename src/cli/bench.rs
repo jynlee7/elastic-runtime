@@ -1,7 +1,7 @@
 use std::{
     error::Error,
     fs::{File, OpenOptions},
-    io::{self, Write},
+    io::{self, Seek, Write},
     path::PathBuf,
     time::Duration,
 };
@@ -418,15 +418,18 @@ impl JsonOut {
     }
 
     /// Replace the file's contents with `report` as JSON, serialized only when there is a file.
-    /// Only a regular file is truncated: a pipe or device takes writes but rejects truncation.
+    /// Only a regular file nothing has been written through yet is truncated. A pipe or device
+    /// rejects truncation, and `/dev/stdout` redirected to a file shares stdout's offset, so the
+    /// table printed before it would be erased.
     /// Call it after the table is printed, so a late write error cannot hide the results.
     fn save(self, report: &impl Serialize) -> Result<(), String> {
         let Some((path, mut file)) = self.0 else {
             return Ok(());
         };
         let json = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
-        let regular = file.metadata().is_ok_and(|m| m.is_file());
-        (if regular { file.set_len(0) } else { Ok(()) })
+        let untouched = file.metadata().is_ok_and(|m| m.is_file())
+            && file.stream_position().is_ok_and(|p| p == 0);
+        (if untouched { file.set_len(0) } else { Ok(()) })
             .and_then(|()| file.write_all(json.as_bytes()))
             .map_err(|e| format!("write {}: {e}", path.display()))
     }
