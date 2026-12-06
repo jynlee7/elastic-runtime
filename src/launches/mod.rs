@@ -33,6 +33,11 @@
 //!
 //! The same scan sees an app's pid leave the list, so a quit is reported within one poll
 //! interval of the exit, and every message carries the full set of running apps.
+//!
+//! Launches and quits are per bundle, not per pid. A bundle launches when its first registered
+//! process appears and quits when its last one exits. A script-launched game can run a launcher,
+//! the game and a crash handler from one bundle, in any parent order and with any of them
+//! outliving the others, and still report one launch and one quit.
 
 mod bundle;
 pub(crate) mod sys;
