@@ -14,6 +14,8 @@ struct Elastic {
 fn main() -> ExitCode {
     match Elastic::parse().command.run() {
         Ok(()) => ExitCode::SUCCESS,
+        // The reader of stdout went away (`| head`); it wanted no more output.
+        Err(err) if err.is::<cli::ReaderGone>() => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("elastic: {err}");
             ExitCode::FAILURE
