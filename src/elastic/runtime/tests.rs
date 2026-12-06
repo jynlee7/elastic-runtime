@@ -328,14 +328,25 @@ fn a_failed_games_save_is_published_until_a_save_succeeds() {
 
 #[test]
 fn a_model_file_truncated_under_the_runtime_stops_it_with_an_error_naming_the_file() {
+    cut_under_the_runtime(false);
+}
+
+#[test]
+fn a_model_file_truncated_under_a_holding_runtime_stops_it_with_an_error_naming_the_file() {
+    cut_under_the_runtime(true);
+}
+
+/// Cuts the model to 0 bytes once the warm pass ends and checks that the runtime stops within a
+/// second with an error that names the file.
+fn cut_under_the_runtime(hold: bool) {
     let model = model();
-    // SAFETY: this test breaks the contract on purpose, but only after the warm pass ends and
-    // with no hold client, so nothing reads through the mapping once the file is cut.
+    // SAFETY: this test breaks the contract on purpose, but only after the warm pass ends. The
+    // hold client reads with `pread`, so nothing reads through the mapping once the file is cut.
     let loader = unsafe { Loader::open(model.path(), Budget(FULL), Box::new(Lru::new())) }.unwrap();
     let events = TempFile::with_bytes(b"").unwrap();
     let mut log = EventLog::create(Some(events.path()), model.path()).unwrap();
     let (_tx, inputs) = mpsc::channel();
-    let (stop, options) = (AtomicBool::new(false), options(false));
+    let (stop, options) = (AtomicBool::new(false), options(hold));
     let publisher = Publisher::default();
     let (loader, stop, options, publisher) = (&loader, &stop, &options, &publisher);
     thread::scope(|scope| {
