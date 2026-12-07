@@ -562,7 +562,13 @@ fn a_corrupt_games_file_is_set_aside_and_the_runtime_starts_empty() {
     let bad = dir.join("games.json.bad").display().to_string();
     let error = first["games_file_error"].as_str().unwrap_or_default();
     assert!(error.contains(&bad), "{first}");
-    let (listed, _) = client.until(|l| candidate_marked(l, "com.apple.Notes").is_some());
+    // A state line is written only on a change, so the first line may already be the last one.
+    let lists_notes = |l: &Value| candidate_marked(l, "com.apple.Notes").is_some();
+    let listed = if lists_notes(&first) {
+        first
+    } else {
+        client.until(lists_notes).0
+    };
     assert_eq!(candidate_marked(&listed, "com.apple.Notes"), Some(false));
     assert_eq!(
         fs::read_to_string(dir.join("games.json.bad")).unwrap(),
