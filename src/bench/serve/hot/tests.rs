@@ -358,3 +358,32 @@ fn bound_saturates_where_either_addition_overflows() {
     // Below the edge nothing saturates.
     assert_eq!(step(MIB, MIB).bound(), Bytes(2 * MIB + RESIDENT_SLACK.0));
 }
+
+/// Every excess of a step whose readings are all `reading` and whose bounds are near `budget`.
+fn excesses(reading: u64, budget: u64) -> [i64; 4] {
+    let mut s = step(budget, 0);
+    s.quiescent = Bytes(reading);
+    s.frozen.resident = Bytes(reading);
+    s.concurrent = Bytes(reading);
+    s.in_flight = Some(s.frozen);
+    s.in_flight_bound = Bytes(budget);
+    [
+        s.excess(),
+        s.frozen_excess(),
+        s.concurrent_excess(),
+        s.in_flight_excess().unwrap(),
+    ]
+}
+
+#[test]
+fn excess_keeps_its_sign_when_the_bound_is_2_63_or_more() {
+    // `--budget 8796093022206` puts the budget at 2^63 bytes; a real reading is far under it.
+    assert!(excesses(MIB, 1 << 63).iter().all(|&e| e < 0));
+    // The largest budget saturates the bounds at `u64::MAX`, more headroom than an i64 holds.
+    assert_eq!(excesses(0, u64::MAX), [i64::MIN; 4]);
+    // A reading over a bound of 2^63 or more is over by the difference.
+    let [quiescent, frozen, concurrent, in_flight] = excesses(u64::MAX, 1 << 63);
+    let over_bound = i64::MAX - RESIDENT_SLACK.0 as i64;
+    assert_eq!([quiescent, frozen, concurrent], [over_bound; 3]);
+    assert_eq!(in_flight, i64::MAX);
+}

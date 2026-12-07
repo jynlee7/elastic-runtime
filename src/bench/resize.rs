@@ -862,7 +862,11 @@ pub fn judge(runs: &[Run], grace: Duration) -> (Vec<Criterion>, Verdict) {
     });
     let over_floor = count(&|r, m| match (m.shrink, r.floor) {
         (Some(s), Some(floor)) => {
-            m.resident_at_alloc.0 > floor.0 + s.still_pinned.0 + RESIDENT_SLACK.0
+            m.resident_at_alloc.0
+                > floor
+                    .0
+                    .saturating_add(s.still_pinned.0)
+                    .saturating_add(RESIDENT_SLACK.0)
         }
         _ => false,
     });

@@ -598,23 +598,31 @@ impl Step {
 
     /// How far the quiescent `mincore` read over [`Step::bound`].
     pub fn excess(&self) -> i64 {
-        self.quiescent.0 as i64 - self.bound().0 as i64
+        excess(self.quiescent, self.bound())
     }
 
     /// How far the frozen `mincore` read over [`Step::bound`].
     pub fn frozen_excess(&self) -> i64 {
-        self.frozen.resident.0 as i64 - self.bound().0 as i64
+        excess(self.frozen.resident, self.bound())
     }
 
     /// How far the concurrent `mincore` read over [`Step::bound`]. Reported, not judged.
     pub fn concurrent_excess(&self) -> i64 {
-        self.concurrent.0 as i64 - self.bound().0 as i64
+        excess(self.concurrent, self.bound())
     }
 
     /// How far the in-flight frozen `mincore` read over [`Step::in_flight_bound`].
     pub fn in_flight_excess(&self) -> Option<i64> {
         self.in_flight
-            .map(|f| f.resident.0 as i64 - self.in_flight_bound.0 as i64)
+            .map(|f| excess(f.resident, self.in_flight_bound))
+    }
+}
+
+/// `reading - bound`, negative when under, clamped to the i64 range. Bounds reach `u64::MAX`.
+fn excess(reading: Bytes, bound: Bytes) -> i64 {
+    match reading.0.checked_sub(bound.0) {
+        Some(over) => i64::try_from(over).unwrap_or(i64::MAX),
+        None => i64::try_from(bound.0 - reading.0).map_or(i64::MIN, |under| -under),
     }
 }
 

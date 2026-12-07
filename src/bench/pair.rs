@@ -741,7 +741,13 @@ pub fn judge(runs: &[Run], floor: Bytes) -> (Vec<Criterion>, Verdict) {
         .collect();
     let over_floor = shrinks
         .iter()
-        .filter(|(m, s)| m.resident_at_alloc.0 > floor.0 + s.still_pinned.0 + RESIDENT_SLACK.0)
+        .filter(|(m, s)| {
+            m.resident_at_alloc.0
+                > floor
+                    .0
+                    .saturating_add(s.still_pinned.0)
+                    .saturating_add(RESIDENT_SLACK.0)
+        })
         .count();
     let late = shrinks.iter().filter(|(_, s)| !s.met_deadline).count();
     let broken = runs
