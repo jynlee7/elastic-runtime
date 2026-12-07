@@ -11,6 +11,8 @@ public func defaultSocketPath() -> String {
 
 public enum RuntimeEvent: Sendable {
     case state(RuntimeState)
+    /// Connected, but the latest line did not decode: the runtime speaks a newer protocol.
+    case incompatible
     case disconnected
 }
 
@@ -120,6 +122,7 @@ public final class RuntimeClient: @unchecked Sendable {
                 onEvent(.state(try JSONDecoder().decode(RuntimeState.self, from: line)))
             } catch {
                 FileHandle.standardError.write(Data("bad state line: \(error)\n".utf8))
+                onEvent(.incompatible)
             }
         }
     }

@@ -99,9 +99,23 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
             self.to = to
             self.cause = cause
         }
+
+        /// The menu text for this resize. A cause the app does not know shows its kind and the size.
+        public var menuText: String {
+            switch cause {
+            case .game(let name): "shrank for \(name)"
+            case .pressure: "shrank for memory pressure"
+            case .gamesQuit(let name): "grew after \(name) quit"
+            case .pressureEased: "grew after pressure eased"
+            case .paused: "grew, resizing paused"
+            case .resumed: "shrank when resizing resumed"
+            case .other(let kind): "\(to < from ? "shrank" : "grew") to \(gib(to)) GiB (\(kind))"
+            }
+        }
     }
 
-    /// Why the runtime resized. `name` is the game for `game` and `gamesQuit`.
+    /// Why the runtime resized. `name` is the game for `game` and `gamesQuit`. `other` holds a kind
+    /// added to the runtime after this app was built, so a new cause cannot fail the whole line.
     public enum Cause: Decodable, Equatable, Sendable {
         case game(String)
         case pressure
@@ -109,6 +123,7 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
         case pressureEased
         case paused
         case resumed
+        case other(String)
 
         private enum CodingKeys: String, CodingKey { case kind, name }
 
@@ -121,21 +136,7 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
             case "pressure_eased": self = .pressureEased
             case "paused": self = .paused
             case "resumed": self = .resumed
-            case let kind:
-                throw DecodingError.dataCorruptedError(
-                    forKey: .kind, in: c, debugDescription: "unknown cause \(kind)")
-            }
-        }
-
-        /// The menu text for the last resize.
-        public var menuText: String {
-            switch self {
-            case .game(let name): "shrank for \(name)"
-            case .pressure: "shrank for memory pressure"
-            case .gamesQuit(let name): "grew after \(name) quit"
-            case .pressureEased: "grew after pressure eased"
-            case .paused: "grew, resizing paused"
-            case .resumed: "shrank when resizing resumed"
+            case let kind: self = .other(kind)
             }
         }
     }
@@ -153,7 +154,7 @@ public extension RuntimeState {
             "Holding \(gib(resident)) GiB (model) + \(mib(footprint)) MiB",
             "Memory pressure \(pressure.rawValue)",
             games.isEmpty ? "No games running" : "Playing \(games.joined(separator: ", "))",
-            lastResize.map { "Last resize \($0.cause.menuText)" } ?? "No resize yet",
+            lastResize.map { "Last resize \($0.menuText)" } ?? "No resize yet",
         ] + [saveErrorRow].compactMap { $0 }
     }
 
