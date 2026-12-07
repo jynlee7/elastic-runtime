@@ -60,7 +60,8 @@ pub struct Swap {
     pub total: Bytes,
 }
 
-/// A snapshot of system memory. The page counts use `vm_stat`'s conventions.
+/// A snapshot of system memory. The page counts use `vm_stat`'s conventions. In JSON each page
+/// count ends in `_pages` and every other size is in bytes.
 ///
 /// `free`, `speculative`, `purgeable`, `swap` and `pressure` come from sysctls and are always
 /// live. `active`, `inactive`, `wired` and `compressor` have no sysctl and come from
@@ -72,13 +73,20 @@ pub struct SystemMemory {
     pub page_size: Bytes,
     pub total: Bytes,
     /// Free pages, not counting speculative ones (as `vm_stat` prints it).
+    #[serde(rename = "free_pages")]
     pub free: Pages,
+    #[serde(rename = "active_pages")]
     pub active: Pages,
+    #[serde(rename = "inactive_pages")]
     pub inactive: Pages,
+    #[serde(rename = "speculative_pages")]
     pub speculative: Pages,
+    #[serde(rename = "wired_pages")]
     pub wired: Pages,
     /// Pages the compressor itself occupies, not the pages it stores.
+    #[serde(rename = "compressor_pages")]
     pub compressor: Pages,
+    #[serde(rename = "purgeable_pages")]
     pub purgeable: Pages,
     pub swap: Swap,
     pub pressure: PressureLevel,

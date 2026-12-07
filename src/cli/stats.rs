@@ -9,6 +9,9 @@ use elastic::stats::{Bytes, SystemMemory, process_footprint, self_footprint};
 use serde::Serialize;
 
 /// Print system memory and this process's footprint as JSON.
+///
+/// Fields ending in `_pages` count VM pages of `page_size` bytes each. Every other size is in
+/// bytes.
 #[derive(clap::Args)]
 pub struct Args {
     /// Print one JSON line every this many milliseconds instead of once.
