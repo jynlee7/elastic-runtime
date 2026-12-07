@@ -49,12 +49,7 @@ import SwiftUI
                 ForEach(state.rows, id: \.self) { Text($0) }
                 Divider()
                 Menu(RuntimeState.treatTitle) {
-                    if let row = state.saveErrorRow {
-                        Text(row)
-                    }
-                    if state.candidates.isEmpty {
-                        Text(RuntimeState.noCandidatesTitle)
-                    }
+                    ForEach(state.treatRows, id: \.self) { Text($0) }
                     ForEach(state.candidates, id: \.bundleId) { app in
                         Toggle(
                             app.name,

@@ -54,6 +54,7 @@ fn options(hold: bool) -> Options {
         paused: false,
         games_file: None,
         marked: Marked::new(),
+        games_file_error: None,
     }
 }
 
@@ -315,7 +316,8 @@ fn a_failed_games_save_is_published_until_a_save_succeeds() {
     control.step(Instant::now(), treat(true)).unwrap();
     let failed = lines(events.path()).pop().unwrap();
     assert_eq!(failed["candidates"][0]["marked"], true, "{failed}");
-    assert!(failed["games_file_error"].is_string(), "{failed}");
+    let why = failed["games_file_error"].as_str().unwrap_or_default();
+    assert!(why.starts_with("cannot save "), "{failed}");
 
     fs::remove_file(blocker.path()).unwrap();
     fs::create_dir(blocker.path()).unwrap();

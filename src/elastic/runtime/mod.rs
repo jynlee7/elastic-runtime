@@ -60,6 +60,8 @@ pub struct Options {
     pub games_file: Option<PathBuf>,
     /// The apps marked when the runtime starts, read from `games_file`.
     pub marked: Marked,
+    /// Why `games_file` was set aside when the runtime started, shown until a save works.
+    pub games_file_error: Option<String>,
 }
 
 /// Runs until `stop` is set or `inputs` disconnects, stops the hold client, the warmer and the
@@ -98,7 +100,7 @@ pub fn run(
             sample: Some(sample),
             controller: Controller::with_marked(options.config, options.marked.clone()),
             seq: 0,
-            games_file_error: None,
+            games_file_error: options.games_file_error.clone(),
             last_resize: None,
             state: None,
             hold: HoldStats::default(),
@@ -131,7 +133,8 @@ struct Control<'a> {
     sample: Option<mpsc::Sender<()>>,
     controller: Controller,
     seq: u64,
-    /// Why the last save of the marked apps failed. Cleared by the next save that works.
+    /// Why the marked apps are not safe in the games file: the last save failed, or the file was
+    /// set aside at start. Cleared by the next save that works.
     games_file_error: Option<String>,
     last_resize: Option<ResizeRecord>,
     /// The last state written.
@@ -259,9 +262,9 @@ impl Control<'_> {
             return;
         };
         self.games_file_error = games::save(path, self.controller.marked())
-            .inspect_err(|e| eprintln!("elastic: cannot save {}: {e}", path.display()))
             .err()
-            .map(|e| e.to_string());
+            .map(|e| format!("cannot save {}: {e}", path.display()))
+            .inspect(|why| eprintln!("elastic: {why}"));
     }
 
     /// Rebuilds the state and the hold counters, and writes each that changed.
