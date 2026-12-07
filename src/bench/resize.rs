@@ -20,6 +20,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::ChildSocket;
 use super::pair::{
     AFTER_ALLOC, Allocator, Arm, BETWEEN_RUNS, Criterion, IDLE, MAX_IDLE_DRIFT, MAX_VOID_RUNS,
     Sample, Verdict, WARM_LIMIT, WARM_SHARE, mib, ms, sample, severity, swap_criteria, verdict,
@@ -277,10 +278,10 @@ fn run_one(
     attempt: u8,
     n: usize,
 ) -> io::Result<Run> {
-    let events = config
-        .dir
-        .join(format!("elastic-resize-{}-{n}.events", process::id()));
-    let mut runtime = Runtime::spawn(config, model, arm, &events)?;
+    let tag = format!("elastic-resize-{}-{n}", process::id());
+    let events = config.dir.join(format!("{tag}.events"));
+    let socket = ChildSocket::new(&config.dir, &tag);
+    let mut runtime = Runtime::spawn(config, model, arm, &events, socket.path())?;
     let start = Instant::now();
     let start_unix = unix(SystemTime::now());
 
@@ -664,7 +665,13 @@ impl Drop for Chess {
 struct Runtime(Child);
 
 impl Runtime {
-    fn spawn(config: &Config, model: &Path, arm: Arm, events: &Path) -> io::Result<Self> {
+    fn spawn(
+        config: &Config,
+        model: &Path,
+        arm: Arm,
+        events: &Path,
+        socket: &Path,
+    ) -> io::Result<Self> {
         let mut command = Command::new(&config.exe);
         command
             .arg("run")
@@ -675,6 +682,8 @@ impl Runtime {
             .arg("--hold")
             .arg("--events")
             .arg(events)
+            .arg("--socket")
+            .arg(socket)
             .stdout(Stdio::null());
         if let Some(floor) = config.floor {
             command.args(["--floor", &(floor.0 / MIB).to_string()]);

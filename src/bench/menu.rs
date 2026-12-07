@@ -26,6 +26,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
+    ChildSocket,
     resize::{Chess, Quit, find_new_chess, poll, quit_running_chess, unix},
     sys::{process_start, signal},
 };
@@ -347,15 +348,12 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
         config.dir.join(format!("{tag}.events")),
         config.dir.join(format!("{tag}.trace")),
     );
-    let (socket, relayed) = (
-        config.dir.join(format!("{tag}.sock")),
-        config.dir.join(format!("{tag}r.sock")),
-    );
-    let lock = PathBuf::from(format!("{}.lock", socket.display()));
+    let socket = ChildSocket::new(&config.dir, &tag);
+    let relayed = config.dir.join(format!("{tag}r.sock"));
     // Nothing marks a game here, so the file stays unwritten. Naming it keeps the run off the
     // user's own list.
     let games = config.dir.join(format!("{tag}.games"));
-    let _cleanup = [&events, &trace, &socket, &relayed, &lock, &games].map(|p| Remove(p.clone()));
+    let _cleanup = [&events, &trace, &relayed, &games].map(|p| Remove(p.clone()));
     let mib = config.size.0 / MIB;
     // Grace 0 makes a quit grow at once, so the quit and its grow are one action.
     let mut runtime = Proc(
@@ -373,18 +371,18 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
             .arg("--events")
             .arg(&events)
             .arg("--socket")
-            .arg(&socket)
+            .arg(socket.path())
             .arg("--games-file")
             .arg(&games)
             .stdout(Stdio::null())
             .spawn()?,
         libc::SIGTERM,
     );
-    let mut client = connect(&socket)?;
+    let mut client = connect(socket.path())?;
     let app_socket = if config.delay.is_zero() {
-        socket.clone()
+        socket.path().to_owned()
     } else {
-        relay(&relayed, &socket, config.delay)?;
+        relay(&relayed, socket.path(), config.delay)?;
         relayed.clone()
     };
     let _app = Proc(

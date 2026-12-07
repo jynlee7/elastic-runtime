@@ -118,6 +118,14 @@ pub fn default_path() -> io::Result<PathBuf> {
     Ok(dir.join(format!("elastic-{uid}.sock")))
 }
 
+/// `<path>.lock`, whose `flock` makes the socket at `path` one runtime's own. A runtime leaves
+/// it behind when it exits.
+pub fn lock_path(path: &Path) -> PathBuf {
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    PathBuf::from(lock)
+}
+
 /// The bound socket and the lock that makes it ours. Dropping it unlinks the socket and then
 /// releases the lock. The accept and client threads end with the process.
 pub struct Server {
@@ -139,15 +147,13 @@ impl Server {
         publisher: &Arc<Publisher>,
         inputs: &Sender<Msg>,
     ) -> io::Result<Self> {
-        let mut lock_path = path.as_os_str().to_owned();
-        lock_path.push(".lock");
         let lock = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(&lock_path)?;
+            .open(lock_path(path))?;
         // SAFETY: `lock` owns the descriptor for the call.
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             let error = io::Error::last_os_error();
