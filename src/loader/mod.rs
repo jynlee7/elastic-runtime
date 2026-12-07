@@ -997,6 +997,22 @@ impl TensorGuard<'_> {
     pub fn id(&self) -> TensorId {
         self.id
     }
+
+    /// Reads the tensor's bytes with `pread`, not through the mapping, `buf.len()` bytes at a
+    /// time, and passes each chunk to `each`. A file cut under the loader makes this fail where a
+    /// read of the guard's bytes would raise SIGBUS. Panics if `buf` is empty.
+    pub fn read_chunks(&self, buf: &mut [u8], mut each: impl FnMut(&[u8])) -> io::Result<()> {
+        assert!(!buf.is_empty(), "read_chunks needs a buffer");
+        let info = self.loader.index.get(self.id);
+        let (mut at, end) = (info.offset, info.offset + info.len.0);
+        while at < end {
+            let n = buf.len().min((end - at) as usize);
+            self.loader.file.read_exact_at(&mut buf[..n], at)?;
+            each(&buf[..n]);
+            at += n as u64;
+        }
+        Ok(())
+    }
 }
 
 impl Deref for TensorGuard<'_> {

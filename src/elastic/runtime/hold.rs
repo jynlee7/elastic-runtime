@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashMap,
-    hash::{DefaultHasher, Hash, Hasher},
+    hash::{DefaultHasher, Hasher},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         mpsc::{Receiver, RecvTimeoutError, Sender},
@@ -21,6 +21,9 @@ use crate::{
 
 /// How long the hold client rests between passes, so it does not spin on a hot set.
 const PASS_PAUSE: Duration = Duration::from_millis(2);
+
+/// The hold client's read buffer: it reads each tensor this much at a time.
+const READ_CHUNK: usize = 1 << 20;
 
 /// How long the hold client waits after a `Pinned` refusal.
 const PINNED_BACKOFF: Duration = Duration::from_millis(10);
@@ -133,9 +136,11 @@ impl HoldCounters {
 
     /// Each pass reads the [`hot_set`] of the budget as it is now, and checks each tensor's bytes
     /// against the hash taken when it first read them. The hot set follows the budget, so it fits
-    /// the floor after a shrink and does not fight the game for memory.
+    /// the floor after a shrink and does not fight the game for memory. It reads the bytes with
+    /// `pread`, so a file cut under it counts in `get_errors` and does not fault.
     pub fn run(&self, loader: &Loader, quit: &AtomicBool) {
         let mut reference: HashMap<TensorId, u64> = HashMap::new();
+        let mut buf = vec![0u8; READ_CHUNK];
         while !quit.load(Relaxed) {
             let budget = loader.usage().budget;
             for id in hot_set(loader.index().iter(), budget) {
@@ -166,7 +171,14 @@ impl HoldCounters {
                     self.reread.fetch_add(loader.index().get(id).len.0, Relaxed);
                 }
                 let mut hasher = DefaultHasher::new();
-                guard.hash(&mut hasher);
+                // A read through the mapping would raise SIGBUS if the file were cut.
+                if guard
+                    .read_chunks(&mut buf, |chunk| hasher.write(chunk))
+                    .is_err()
+                {
+                    self.get_errors.fetch_add(1, Relaxed);
+                    continue;
+                }
                 let hash = hasher.finish();
                 if *reference.entry(id).or_insert(hash) != hash {
                     self.hash_mismatches.fetch_add(1, Relaxed);

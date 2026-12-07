@@ -83,7 +83,7 @@ pub struct HoldStats {
     pub hits: u64,
     pub misses: u64,
     pub hash_mismatches: u64,
-    /// Every other `get` error, `Pinned` included.
+    /// Every other `get` error, `Pinned` included, and every failed read of a tensor's bytes.
     pub get_errors: u64,
     /// `TooLarge` refusals of a tensor that fit the budget when the pass chose it, because a
     /// shrink landed before its `get`. Not in `get_errors`: a `TooLarge` at a steady budget is.
