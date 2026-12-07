@@ -348,7 +348,7 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
         config.dir.join(format!("{tag}.events")),
         config.dir.join(format!("{tag}.trace")),
     );
-    let socket = ChildSocket::new(&config.dir, &tag);
+    let socket = ChildSocket::new(&config.dir, &tag)?;
     let relayed = config.dir.join(format!("{tag}r.sock"));
     // Nothing marks a game here, so the file stays unwritten. Naming it keeps the run off the
     // user's own list.

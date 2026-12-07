@@ -280,7 +280,7 @@ fn run_one(
 ) -> io::Result<Run> {
     let tag = format!("elastic-resize-{}-{n}", process::id());
     let events = config.dir.join(format!("{tag}.events"));
-    let socket = ChildSocket::new(&config.dir, &tag);
+    let socket = ChildSocket::new(&config.dir, &tag)?;
     let mut runtime = Runtime::spawn(config, model, arm, &events, socket.path())?;
     let start = Instant::now();
     let start_unix = unix(SystemTime::now());

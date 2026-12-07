@@ -13,20 +13,22 @@ pub(crate) mod sys;
 pub mod warm;
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
-use crate::elastic::socket;
-
 /// A per-run `--socket` path for a bench's `elastic run` child, so the child never contends for
-/// the per-user default socket with a runtime the user already runs. Dropping it removes the
-/// socket and the `.lock` the child leaves beside it, so drop it after the child has stopped.
+/// the per-user default socket with a runtime the user already runs. The socket lives in a
+/// directory this run creates, so dropping it removes only what the child made there: the
+/// socket and the `.lock` beside it. Drop it after the child has stopped.
 pub(crate) struct ChildSocket(PathBuf);
 
 impl ChildSocket {
-    pub(crate) fn new(dir: &Path, tag: &str) -> Self {
-        Self(dir.join(format!("{tag}.sock")))
+    /// Fails if `dir/tag` already exists, since another run may own it.
+    pub(crate) fn new(dir: &Path, tag: &str) -> io::Result<Self> {
+        let own = dir.join(tag);
+        fs::create_dir(&own)?;
+        Ok(Self(own.join("elastic.sock")))
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -36,8 +38,9 @@ impl ChildSocket {
 
 impl Drop for ChildSocket {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-        let _ = fs::remove_file(socket::lock_path(&self.0));
+        if let Some(own) = self.0.parent() {
+            let _ = fs::remove_dir_all(own);
+        }
     }
 }
 
@@ -46,22 +49,38 @@ mod tests {
     use std::sync::{Arc, mpsc};
 
     use super::*;
-    use crate::elastic::socket::{Publisher, Server};
+    use crate::elastic::socket::{Publisher, Server, default_path};
+
+    fn serve(path: &Path) -> Server {
+        let (tx, _inputs) = mpsc::channel();
+        Server::start(path, &Arc::new(Publisher::default()), &tx).unwrap()
+    }
 
     #[test]
     fn child_socket_leaves_nothing_after_its_server() {
         let dir = std::env::temp_dir();
         let tag = format!("elastic-childsock-{}", std::process::id());
-        let child = ChildSocket::new(&dir, &tag);
-        let (sock, lock) = (child.path().to_owned(), socket::lock_path(child.path()));
-        assert_ne!(sock, socket::default_path().unwrap());
+        let child = ChildSocket::new(&dir, &tag).unwrap();
+        let sock = child.path().to_owned();
+        assert_ne!(sock, default_path().unwrap());
 
-        let (tx, _inputs) = mpsc::channel();
-        let server = Server::start(&sock, &Arc::new(Publisher::default()), &tx).unwrap();
-        assert!(sock.exists() && lock.exists());
-        drop(server);
-        assert!(lock.exists(), "the server leaves its lock behind");
+        drop(serve(&sock));
         drop(child);
-        assert!(!sock.exists() && !lock.exists());
+        assert!(!dir.join(&tag).exists());
+    }
+
+    #[test]
+    fn child_socket_never_removes_what_another_run_serves() {
+        let dir = std::env::temp_dir();
+        let tag = format!("elastic-childsock-taken-{}", std::process::id());
+        let first = ChildSocket::new(&dir, &tag).unwrap();
+        let sock = first.path().to_owned();
+        let _server = serve(&sock);
+
+        drop(ChildSocket::new(&dir, &tag));
+        assert!(
+            sock.exists(),
+            "a second run with the same tag removed the live socket"
+        );
     }
 }
