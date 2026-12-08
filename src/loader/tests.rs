@@ -40,9 +40,14 @@ impl Fixture {
     /// One 8 MiB embedding, 14 blocks of two 2 MiB matrices and two 4 KiB norms that share pages
     /// with their neighbours, and an output norm: just over 64 MiB.
     fn new() -> Arc<Self> {
+        Self::build(14, 0x9e37_79b9_7f4a_7c15)
+    }
+
+    /// The same layout with `blocks` blocks, its tensor bytes drawn from `seed`.
+    fn build(blocks: u32, seed: u64) -> Arc<Self> {
         let mut builder =
             GgufBuilder::new().tensor("token_embd.weight", GgmlType::F32, &[1024, 2048]);
-        for b in 0..14 {
+        for b in 0..blocks {
             builder = builder
                 .tensor(&format!("blk.{b}.attn_norm.weight"), GgmlType::F32, &[1024])
                 .tensor(
@@ -61,7 +66,7 @@ impl Fixture {
             .tensor("output_norm.weight", GgmlType::F32, &[1024])
             .build();
         let index = parse_reader(Cursor::new(&bytes), bytes.len() as u64).unwrap();
-        let mut rng = 0x9e37_79b9_7f4a_7c15;
+        let mut rng = seed;
         for word in bytes[index.data_start() as usize..].chunks_mut(8) {
             let r = xorshift(&mut rng).to_le_bytes();
             word.copy_from_slice(&r[..word.len()]);
@@ -304,25 +309,32 @@ fn a_tensor_over_the_budget_is_too_large() {
 }
 
 #[test]
-fn an_id_past_the_models_tensors_is_unknown_and_the_loader_keeps_serving() {
-    let fx = Fixture::new();
-    let loader = fx.open(BUDGET);
-    let past = TensorId(fx.index.len() as u32);
-    for id in [past, TensorId(u32::MAX)] {
-        match loader.get(id) {
+fn an_id_from_another_loader_is_unknown_and_the_loader_keeps_serving() {
+    let (fx, other) = (Fixture::new(), Fixture::build(2, 0x2545_f491_4f6c_dd1d));
+    let (first, second) = (fx.open(BUDGET), other.open(BUDGET));
+    let theirs: Vec<_> = first.index().iter().map(|(id, _)| id).collect();
+    let ours: Vec<_> = second.index().iter().map(|(id, _)| id).collect();
+    let (in_range, past) = (theirs[1], theirs[theirs.len() - 1]);
+    assert!(in_range.index() < ours.len() && past.index() >= ours.len());
+    for id in [in_range, past] {
+        match second.get(id) {
             Err(LoadError::UnknownTensor(tensor)) => assert_eq!(tensor, id),
-            other => panic!("{:?}", other.map(|g| g.len())),
+            other => panic!("{:?}", other.map(|g| g[..16].to_vec())),
         }
         assert!(matches!(
-            loader.prefetch(id),
+            second.prefetch(id),
             Err(LoadError::UnknownTensor(tensor)) if tensor == id
         ));
-        assert!(!loader.is_resident(id));
     }
-    assert_eq!(loader.usage().charged, 0, "a refusal charges nothing");
-    let id = fx.small()[0];
-    assert_eq!(&loader.get(id).unwrap()[..], fx.expected(id));
-    assert!(loader.is_resident(id));
+    assert_eq!(second.usage().charged, 0, "a refusal charges nothing");
+    let own = ours[1];
+    assert_eq!(&second.get(own).unwrap()[..], other.expected(own));
+    assert!(second.is_resident(own));
+    assert!(
+        !second.is_resident(in_range),
+        "the other model's id at a resident position"
+    );
+    assert!(!second.is_resident(past));
 }
 
 #[test]
