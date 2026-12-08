@@ -726,6 +726,47 @@ mod tests {
         assert_eq!(helper, []);
     }
 
+    /// League of Legends' layout: the game is its own app inside the launcher's bundle, and the
+    /// launcher's main executable is another nested app.
+    #[test]
+    fn game_nested_inside_a_launcher_bundle_is_reported() {
+        let root = std::env::temp_dir().join(format!("elastic-nested-{}", std::process::id()));
+        let launcher = root.join("Launcher.app");
+        let game = launcher.join("Contents/LoL/Game/Game.app");
+        std::fs::create_dir_all(game.join("Contents/MacOS")).unwrap();
+        let write_info = |bundle: &Path, entries: &[(&str, &str)]| {
+            let info = entries.iter().map(|&(k, v)| (k.to_owned(), plist::Value::from(v)));
+            plist::Value::Dictionary(info.collect())
+                .to_file_xml(bundle.join("Contents/Info.plist"))
+                .unwrap();
+        };
+        write_info(
+            &launcher,
+            &[
+                ("CFBundleIdentifier", "test.launcher"),
+                ("CFBundleExecutable", "LoL/Client.app/Contents/MacOS/Client"),
+            ],
+        );
+        write_info(
+            &game,
+            &[
+                ("CFBundleIdentifier", "test.game"),
+                ("CFBundleExecutable", "Game"),
+                ("LSApplicationCategoryType", "public.app-category.games"),
+                ("LSUIElement", "0"),
+            ],
+        );
+        let exe = game.join("Contents/MacOS/Game");
+        std::fs::write(&exe, "binary").unwrap();
+        let found = launches(&exe);
+        let resolved = app(9, &exe, &GameRules::default());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, vec![(9, "test.game".to_owned())]);
+        let resolved = resolved.expect("the nested game resolves");
+        assert!(resolved.is_game);
+        assert_eq!(resolved.path, game);
+    }
+
     /// `Game.app` whose `#!` main executable runs `Contents/Resources/game`, which ships a
     /// `crash_handler` next to it. Returns the bundle, the game and the helper.
     fn script_bundle_with_helper(test: &str) -> (PathBuf, String, String) {
