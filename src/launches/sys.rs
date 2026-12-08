@@ -71,12 +71,16 @@ pub enum Registration {
     /// `UserNotificationCenter`. The lookup of a registered pid is a round trip to
     /// launchservicesd, about 33 µs.
     NotRegular,
-    /// Registered as a regular app, with a Dock icon and a menu bar.
+    /// Registered as a regular app that has not finished launching. Its policy is not final yet:
+    /// LaunchServices registers an app as regular before its code runs, so an app that calls
+    /// `setActivationPolicy(.accessory)` at start reads as regular here for 13 to 290 ms.
+    Launching,
+    /// Registered as a regular app, with a Dock icon and a menu bar, that has finished launching.
     Regular,
 }
 
-/// How LaunchServices has registered `pid`, read from `NSRunningApplication(processIdentifier:)`
-/// and its `activationPolicy`.
+/// How LaunchServices has registered `pid`, read from `NSRunningApplication(processIdentifier:)`,
+/// its `activationPolicy` and, for a regular app, `isFinishedLaunching`.
 ///
 /// A command-line tool that runs a bundle's main executable, such as `python3` re-execing into
 /// `Python.app`, is never registered. An app registers when it checks in, which can lag its
@@ -84,6 +88,7 @@ pub enum Registration {
 pub fn registration(pid: libc::pid_t) -> Registration {
     type Lookup = unsafe extern "C" fn(*const c_void, *const c_void, libc::pid_t) -> *const c_void;
     type Policy = unsafe extern "C" fn(*const c_void, *const c_void) -> isize;
+    type Flag = unsafe extern "C" fn(*const c_void, *const c_void) -> bool;
     // SAFETY: the class and selectors are AppKit's, and each `objc_msgSend` is cast to the
     // signature of the method it sends. The returned object is autoreleased, so it lives until
     // the pool pushed here is popped, after its last use.
@@ -95,17 +100,20 @@ pub fn registration(pid: libc::pid_t) -> Registration {
         let send = objc_msgSend as unsafe extern "C" fn();
         let lookup: Lookup = std::mem::transmute(send);
         let policy: Policy = std::mem::transmute(send);
+        let flag: Flag = std::mem::transmute(send);
         let pool = objc_autoreleasePoolPush();
         let select = sel_registerName(c"runningApplicationWithProcessIdentifier:".as_ptr());
         let app = lookup(class, select, pid);
         let registration = if app.is_null() {
             Registration::None
         } else if policy(app, sel_registerName(c"activationPolicy".as_ptr()))
-            == ACTIVATION_POLICY_REGULAR
+            != ACTIVATION_POLICY_REGULAR
         {
+            Registration::NotRegular
+        } else if flag(app, sel_registerName(c"isFinishedLaunching".as_ptr())) {
             Registration::Regular
         } else {
-            Registration::NotRegular
+            Registration::Launching
         };
         objc_autoreleasePoolPop(pool);
         registration
