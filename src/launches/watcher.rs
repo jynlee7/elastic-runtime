@@ -15,7 +15,7 @@ use std::{
 use serde::{Serialize, Serializer};
 
 use super::{
-    AppCategory, BundleInfo, enclosing_app,
+    AppCategory, BundleInfo, enclosing_apps,
     sys::{self, Registration},
 };
 
@@ -442,15 +442,16 @@ fn promote(
 
 /// The app `pid` is running at `exe`, if `exe` is the main executable of a foreground app.
 ///
-/// Every other executable in the bundle is skipped: nested helper apps
-/// (`Game.app/Contents/Frameworks/Helper.app/...`) and siblings of the main executable in
-/// `Contents/MacOS`, such as a launcher's crash handler.
+/// The app is the innermost enclosing bundle that `exe` is the main executable of, so a game
+/// nested inside a launcher's bundle is reported as itself. Every other executable is skipped:
+/// background-only helper apps (`Game.app/Contents/Frameworks/Helper.app/...`) and siblings of
+/// the main executable in `Contents/MacOS`, such as a launcher's crash handler.
 fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
-    let path = enclosing_app(exe)?;
-    let bundle = BundleInfo::read(&path).ok()?;
-    if bundle.background_only || !runs_main_executable(exe, &path, &bundle.executable) {
-        return None;
-    }
+    let (path, bundle) = enclosing_apps(exe).find_map(|path| {
+        let bundle = BundleInfo::read(path).ok()?;
+        let runs = !bundle.background_only && runs_main_executable(exe, path, &bundle.executable);
+        runs.then(|| (path.to_path_buf(), bundle))
+    })?;
     let name = bundle
         .name
         .or_else(|| Some(path.file_stem()?.to_string_lossy().into_owned()))?;
@@ -735,7 +736,9 @@ mod tests {
         let game = launcher.join("Contents/LoL/Game/Game.app");
         std::fs::create_dir_all(game.join("Contents/MacOS")).unwrap();
         let write_info = |bundle: &Path, entries: &[(&str, &str)]| {
-            let info = entries.iter().map(|&(k, v)| (k.to_owned(), plist::Value::from(v)));
+            let info = entries
+                .iter()
+                .map(|&(k, v)| (k.to_owned(), plist::Value::from(v)));
             plist::Value::Dictionary(info.collect())
                 .to_file_xml(bundle.join("Contents/Info.plist"))
                 .unwrap();
