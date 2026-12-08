@@ -1,6 +1,6 @@
 use std::{
     error::Error,
-    fs,
+    fs::{self, File, OpenOptions},
     io,
     path::PathBuf,
     time::Duration,
@@ -18,6 +18,7 @@ use elastic::{
     loader::policy::ReuseInterval,
     stats::{Bytes, PressureLevel, SystemMemory},
 };
+use serde::Serialize;
 
 /// Measure how the runtime's resources behave on this machine.
 #[derive(clap::Args)]
@@ -253,6 +254,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_release(args: ReleaseArgs) -> Result<(), Box<dyn Error>> {
+    let json = JsonOut::open(args.json)?;
     warn_if_pressured()?;
     let config = Config {
         size: args.size,
@@ -273,11 +275,9 @@ fn run_release(args: ReleaseArgs) -> Result<(), Box<dyn Error>> {
             t.refaulted.system.swap.used.0 >> 20,
         );
     })?;
-    if let Some(path) = args.json {
-        fs::write(path, serde_json::to_string_pretty(&report)?)?;
-    }
-    super::println(report.to_markdown())?;
-    Ok(())
+    let shown = super::println(report.to_markdown());
+    json.save(&report)?;
+    shown
 }
 
 /// Refuses a session the machine cannot hold, before any file or process exists.
@@ -301,6 +301,7 @@ fn or_all<T: Clone>(chosen: Vec<T>, all: &[T]) -> Vec<T> {
 }
 
 fn run_warm(args: WarmArgs) -> Result<(), Box<dyn Error>> {
+    let json = JsonOut::open(args.json)?;
     warn_if_pressured()?;
     let config = warm::Config {
         size: args.size,
@@ -345,20 +346,19 @@ fn run_warm(args: WarmArgs) -> Result<(), Box<dyn Error>> {
             r.pages
         ),
     })?;
-    if let Some(path) = args.json {
-        fs::write(path, serde_json::to_string_pretty(&report)?)?;
-    }
-    super::println(report.to_markdown())?;
-    Ok(())
+    let shown = super::println(report.to_markdown());
+    json.save(&report)?;
+    shown
 }
 
-fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
+fn run_serve(mut args: ServeArgs) -> Result<(), Box<dyn Error>> {
+    let json = JsonOut::open(args.json.take())?;
     warn_if_pressured()?;
     if args.order == serve::Order::ReadFirst && args.resize_every.is_none() {
         return Err("--order read-first needs --resize-every".into());
     }
     if args.pattern == Pattern::Hot {
-        return run_serve_hot(args);
+        return run_serve_hot(args, json);
     }
     if args.resize_every.is_some() {
         return Err("--resize-every needs --pattern hot".into());
@@ -384,10 +384,8 @@ fn run_serve(args: ServeArgs) -> Result<(), Box<dyn Error>> {
     // SAFETY: model files are immutable inputs; the README tells users to replace one by rename,
     // never in place, while it is loaded.
     let report = unsafe { serve::run(&config, on_pass) }?;
-    if let Some(path) = args.json {
-        fs::write(path, serde_json::to_string_pretty(&report)?)?;
-    }
     let shown = super::println(report.to_markdown());
+    json.save(&report)?;
     bar(shown, report.holds, "the run did not show what its mode requires; see the table")
 }
 
@@ -401,7 +399,43 @@ fn bar(
     if pass { shown } else { Err(failure.into()) }
 }
 
-fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
+/// The `--json` path, checked before a bench runs so a bad path fails at once and names itself.
+/// The check opens it to append, which creates a missing file and changes no existing one.
+/// Nothing is written through that handle: [`JsonOut::save`] writes the report with the same
+/// `fs::write` the benches always used. The handle stays open until then, so a FIFO's reader
+/// does not see EOF before the report.
+struct JsonOut(Option<(PathBuf, File)>);
+
+impl JsonOut {
+    fn open(path: Option<PathBuf>) -> Result<Self, String> {
+        let Some(path) = path else {
+            return Ok(Self(None));
+        };
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&path)
+            .map_err(|e| format!("open {}: {e}", path.display()))?;
+        Ok(Self(Some((path, file))))
+    }
+
+    /// Write `report` as JSON to the path, serialized only when there is one.
+    /// Call it after the table is printed, so a late write error cannot hide the results.
+    /// A pipe whose reader left, as in `--json /dev/stdout | head -1`, wanted no more output, the
+    /// same as stdout's reader in [`super::print`].
+    fn save(self, report: &impl Serialize) -> Result<(), String> {
+        let Some((path, _held)) = self.0 else {
+            return Ok(());
+        };
+        let json = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
+        match fs::write(&path, json) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            other => other.map_err(|e| format!("write {}: {e}", path.display())),
+        }
+    }
+}
+
+fn run_serve_hot(args: ServeArgs, json: JsonOut) -> Result<(), Box<dyn Error>> {
     let config = hot::Config {
         model: args.model,
         budget: args.budget,
@@ -409,7 +443,7 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
         warm: args.warm,
         order: args.order,
     };
-    let (markdown, json, holds) = match args.resize_every {
+    let (shown, holds) = match args.resize_every {
         None => {
             let on_pass = |n: usize, p: &hot::HotPass| {
                 eprintln!(
@@ -426,11 +460,9 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
             let passes = args.passes as usize;
             // SAFETY: as in `run_serve`.
             let report = unsafe { hot::run_hot(&config, passes, args.steal_every, on_pass) }?;
-            (
-                report.to_markdown(),
-                serde_json::to_string_pretty(&report)?,
-                report.holds,
-            )
+            let shown = super::println(report.to_markdown());
+            json.save(&report)?;
+            (shown, report.holds)
         }
         Some(ms) => {
             let cycle = hot::Cycle {
@@ -453,17 +485,11 @@ fn run_serve_hot(args: ServeArgs) -> Result<(), Box<dyn Error>> {
             };
             // SAFETY: as in `run_serve`.
             let report = unsafe { hot::run_resize(&config, cycle, on_step) }?;
-            (
-                report.to_markdown(),
-                serde_json::to_string_pretty(&report)?,
-                report.holds,
-            )
+            let shown = super::println(report.to_markdown());
+            json.save(&report)?;
+            (shown, report.holds)
         }
     };
-    if let Some(path) = args.json {
-        fs::write(path, json)?;
-    }
-    let shown = super::println(markdown);
     bar(shown, holds, "the run did not show what its mode requires; see the table")
 }
 fn run_prefetch(args: PrefetchArgs) -> Result<(), Box<dyn Error>> {
@@ -471,11 +497,10 @@ fn run_prefetch(args: PrefetchArgs) -> Result<(), Box<dyn Error>> {
         super::print(prefetch::dump_index(&path)?)?;
         return Ok(());
     }
+    let json = JsonOut::open(args.json)?;
     let rows = prefetch::run(prefetch::HELD_OUT, || Box::new(ReuseInterval::new()));
-    if let Some(path) = args.json {
-        fs::write(path, serde_json::to_string_pretty(&rows)?)?;
-    }
     let shown = super::print(prefetch::to_markdown(&rows));
+    json.save(&rows)?;
     let failed = prefetch::check(&rows).len();
     bar(shown, failed == 0, format!("{failed} rows fail the bar; see the fails column"))
 }
@@ -487,6 +512,7 @@ fn run_synth(args: SynthArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
+    let json = JsonOut::open(args.json)?;
     preflight_memory(args.budget, args.alloc, args.skip_memory_check)?;
     warn_if_pressured()?;
     let config = pair::Config {
@@ -517,15 +543,14 @@ fn run_pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
     };
     // SAFETY: as in `run_serve`.
     let report = unsafe { pair::run(&config, on_run) }?;
-    if let Some(path) = args.json {
-        fs::write(path, serde_json::to_string_pretty(&report)?)?;
-    }
     let shown = super::println(report.to_markdown());
+    json.save(&report)?;
     let verdict = report.verdict;
     bar(shown, verdict == pair::Verdict::Pass, format!("verdict {verdict:?}; see the table"))
 }
 
 fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
+    let json = JsonOut::open(args.json)?;
     preflight_memory(args.budget, args.alloc, args.skip_memory_check)?;
     warn_if_pressured()?;
     let config = resize::Config {
@@ -569,10 +594,8 @@ fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
     // SAFETY: as in `run_serve`. A synthetic model is the bench's own file, which nothing else
     // writes.
     let report = unsafe { resize::run(&config, on_run) }?;
-    if let Some(path) = args.json {
-        fs::write(path, serde_json::to_string_pretty(&report)?)?;
-    }
     let shown = super::println(report.to_markdown());
+    json.save(&report)?;
     let verdict = report.verdict;
     bar(shown, verdict == pair::Verdict::Pass, format!("verdict {verdict:?}; see the table"))
 }
@@ -597,6 +620,7 @@ struct MenuArgs {
 }
 
 fn run_menu(args: MenuArgs) -> Result<(), Box<dyn Error>> {
+    let json = JsonOut::open(args.json)?;
     let config = menu::Config {
         app: args.app,
         runs: args.runs as usize,
@@ -616,9 +640,7 @@ fn run_menu(args: MenuArgs) -> Result<(), Box<dyn Error>> {
                 .join(", ")
         ),
     })?;
-    if let Some(path) = args.json {
-        fs::write(path, serde_json::to_string_pretty(&report)?)?;
-    }
     let shown = super::println(report.to_markdown());
+    json.save(&report)?;
     bar(shown, report.pass, "an action was shown later than 1 s, or never; see the table")
 }
