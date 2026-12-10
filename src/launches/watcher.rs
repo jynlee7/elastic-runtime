@@ -770,6 +770,27 @@ mod tests {
         assert_eq!(resolved.path, game);
     }
 
+    /// A helper app that is its bundle's main executable, so only `LSUIElement` keeps it from
+    /// being reported as an app nested inside the game.
+    #[test]
+    fn background_only_helper_app_nested_inside_a_game_is_not_reported() {
+        let bundle = game_bundle("bg-helper", "Game");
+        let helper = bundle.join("Contents/Frameworks/Helper.app");
+        std::fs::create_dir_all(helper.join("Contents/MacOS")).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), "test.game.helper".into());
+        info.insert("CFBundleExecutable".into(), "Helper".into());
+        info.insert("LSUIElement".into(), true.into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(helper.join("Contents/Info.plist"))
+            .unwrap();
+        let exe = helper.join("Contents/MacOS/Helper");
+        std::fs::write(&exe, "binary").unwrap();
+        let found = launches(&exe);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        assert_eq!(found, []);
+    }
+
     /// `Game.app` whose `#!` main executable runs `Contents/Resources/game`, which ships a
     /// `crash_handler` next to it. Returns the bundle, the game and the helper.
     fn script_bundle_with_helper(test: &str) -> (PathBuf, String, String) {
