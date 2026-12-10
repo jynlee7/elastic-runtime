@@ -41,7 +41,7 @@ use crate::bench::release::{Stat, nanos};
 use crate::bench::sys::Faults;
 use crate::gguf::{TensorId, TensorInfo};
 use crate::loader::{
-    self, Budget, LoadError, Loader, Paths,
+    self, Budget, LoadError, Loader, Paths, TensorRef,
     ledger::PAGE_SIZE,
     policy::Lru,
     sys::FileMap,
@@ -413,6 +413,7 @@ pub unsafe fn run_hot(
     // SAFETY: as above.
     let thief = unsafe { FileMap::map(&File::open(&config.model)?, model.file.0 as usize) }?;
     let set = hot_set(&model.tensors, loader.usage().budget);
+    let ids: Vec<TensorRef> = loader.tensors().map(|(id, _)| id).collect();
     // Only hot pages are reread, so only they are stolen and counted.
     let hot: Vec<_> = set.iter().map(|&i| model.tensors[i].clone()).collect();
     let largest = *set
@@ -447,10 +448,10 @@ pub unsafe fn run_hot(
         let mut gets = Vec::with_capacity(set.len());
         loader.record(TraceSink::new());
         for &i in &set {
-            let (id, t) = &model.tensors[i];
+            let t = &model.tensors[i].1;
             let reread = loader.reread();
             let start = Instant::now();
-            let guard = match loader.get(*id) {
+            let guard = match loader.get(ids[i]) {
                 Ok(g) => g,
                 Err(e) => {
                     pass.errors.count(e, config.budget);
@@ -668,19 +669,20 @@ fn client(
         .unwrap_or_else(PoisonError::into_inner)
         .push(this_thread());
     let mut c = Client::default();
+    let ids: Vec<TensorRef> = loader.tensors().map(|(id, _)| id).collect();
     while !stop.load(Ordering::Relaxed) {
         for i in hot_set(&model.tensors, loader.usage().budget) {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            let (id, t) = &model.tensors[i];
+            let t = &model.tensors[i].1;
             let _open = gate.read().unwrap_or_else(PoisonError::into_inner);
             // The budget may have shrunk since the pass began. A tensor larger than it is
             // `TooLarge` by design, so skip it rather than ask.
             if tensor_pages(t) * PAGE_SIZE > loader.usage().budget {
                 continue;
             }
-            match loader.get(*id) {
+            match loader.get(ids[i]) {
                 Ok(guard) => {
                     c.gets += 1;
                     if hash(&guard) != model.expected[i] {

@@ -117,6 +117,23 @@ pub fn hot_set<'a, K>(
     set
 }
 
+/// A tensor of one loader's model. Only [`Loader::tensors`] hands these out, and each carries a tag
+/// no other loader in the process shares, so a loader refuses an id from another loader's model.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TensorRef {
+    loader: u64,
+    id: TensorId,
+}
+
+impl TensorRef {
+    /// The tensor's index in its own model, as the index, the ledger and the trace number it.
+    pub fn id(self) -> TensorId {
+        self.id
+    }
+}
+
+static NEXT_LOADER: AtomicU64 = AtomicU64::new(0);
+
 /// How many bytes of the file the loader may hold in RAM, rounded down to whole pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget(pub Bytes);
@@ -181,8 +198,8 @@ pub enum LoadError {
         pinned: Bytes,
         budget: Bytes,
     },
-    /// The id names no tensor of this loader's model, such as an id from another model's index.
-    UnknownTensor(TensorId),
+    /// The id came from another loader.
+    UnknownTensor(TensorRef),
     Io(io::Error),
     Format(GgufError),
 }
@@ -245,7 +262,9 @@ impl fmt::Display for LoadError {
                 "need {} bytes but {} are pinned in a {} byte budget",
                 need.0, pinned.0, budget.0
             ),
-            Self::UnknownTensor(tensor) => write!(f, "no tensor {} in this model", tensor.0),
+            Self::UnknownTensor(tensor) => {
+                write!(f, "tensor {} belongs to another loader", tensor.id.0)
+            }
             Self::Io(e) => write!(f, "io error: {e}"),
             Self::Format(e) => write!(f, "{e}"),
         }
@@ -325,6 +344,8 @@ impl FileStamp {
 }
 
 pub struct Loader {
+    /// The tag of every [`TensorRef`] this loader hands out.
+    tag: u64,
     file: File,
     /// The path `open` was given, for error messages.
     path: PathBuf,
@@ -402,6 +423,7 @@ impl Loader {
             .collect();
         let ledger = Residency::new(&specs, budget.0.0, policy);
         Ok(Self {
+            tag: NEXT_LOADER.fetch_add(1, Ordering::Relaxed),
             file,
             path: path.to_owned(),
             opened_as,
@@ -425,10 +447,18 @@ impl Loader {
         &self.index
     }
 
+    /// The model's tensors in file order, with the ids `get`, `prefetch` and `is_resident` take.
+    pub fn tensors(&self) -> impl ExactSizeIterator<Item = (TensorRef, &TensorInfo)> {
+        let loader = self.tag;
+        self.index
+            .iter()
+            .map(move |(id, t)| (TensorRef { loader, id }, t))
+    }
+
     /// Blocks until the tensor is in RAM, then returns its bytes, pinned until the guard drops.
     /// Evicts unpinned tensors to make room.
     ///
-    /// Fails with `UnknownTensor` if `id` is past the model's tensors, with `TooLarge` if the
+    /// Fails with `UnknownTensor` if `id` came from another loader, with `TooLarge` if the
     /// tensor alone exceeds the budget, and with `Pinned` if pinned and warming tensors leave no
     /// room. A cold `get` also waits for any invalidation in flight, and a `get` of a tensor waits
     /// for another `get` that is reading its stolen pages back. A `get` of a resident tensor checks
@@ -436,10 +466,10 @@ impl Loader {
     /// tensor of up to 128 pages whole, at about 0.25 µs per 16 KiB page. It samples 32 pages of a
     /// larger one and probes the whole tensor only if a sample is missing, so pages it misses can
     /// fault from disk when the caller reads the guard.
-    pub fn get(&self, id: TensorId) -> Result<TensorGuard<'_>, LoadError> {
+    pub fn get(&self, id: TensorRef) -> Result<TensorGuard<'_>, LoadError> {
         match self.admit(id, Intent::Pin)? {
             Admitted::Hit { rewarm } => {
-                let guard = self.guard(id);
+                let guard = self.guard(id.id);
                 if let Some(rewarm) = rewarm {
                     rewarm.run()?;
                 }
@@ -454,8 +484,8 @@ impl Loader {
 
     /// Warms the tensor without pinning it, on the calling thread. Does nothing if it is resident,
     /// warming, or does not fit, or while an invalidation is in flight. Fails with `UnknownTensor`
-    /// if `id` is past the model's tensors.
-    pub fn prefetch(&self, id: TensorId) -> Result<(), LoadError> {
+    /// if `id` came from another loader.
+    pub fn prefetch(&self, id: TensorRef) -> Result<(), LoadError> {
         if let Admitted::Warm(reading) = self.admit(id, Intent::Prefetch)? {
             reading.finish()?;
         }
@@ -492,11 +522,14 @@ impl Loader {
         })
     }
 
-    /// Whether the tensor is resident, so a `get` of it needs no read. False for an id past the
-    /// model's tensors. No syscalls.
-    pub fn is_resident(&self, id: TensorId) -> bool {
-        id.index() < self.index.len()
-            && matches!(self.lock().ledger.state(id), TensorState::Resident { .. })
+    /// Whether the tensor is resident, so a `get` of it needs no read. False for an id from
+    /// another loader. No syscalls.
+    pub fn is_resident(&self, id: TensorRef) -> bool {
+        id.loader == self.tag
+            && matches!(
+                self.lock().ledger.state(id.id),
+                TensorState::Resident { .. }
+            )
     }
 
     /// The ledger's numbers. No syscalls.
@@ -709,10 +742,11 @@ impl Loader {
     }
 
     /// Runs the ledger's admission until it answers for this thread.
-    fn admit(&self, id: TensorId, intent: Intent) -> Result<Admitted<'_>, LoadError> {
-        if id.index() >= self.index.len() {
-            return Err(LoadError::UnknownTensor(id));
+    fn admit(&self, tensor: TensorRef, intent: Intent) -> Result<Admitted<'_>, LoadError> {
+        if tensor.loader != self.tag {
+            return Err(LoadError::UnknownTensor(tensor));
         }
+        let id = tensor.id;
         let mut st = self.lock();
         let mut probed = false;
         loop {
