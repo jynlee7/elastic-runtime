@@ -1270,6 +1270,17 @@ mod tests {
         assert_eq!(verdict_of(&runs), Verdict::Fail);
     }
 
+    /// The grow starts at 113.15 and ends at 113.45. An exit at 113.35 is a grow-back of
+    /// 0.1 s, and one at 110.3 starts the grow 2.85 s after the exit, inside the 3 s grace.
+    #[test]
+    fn a_grow_inside_the_grace_fails() {
+        for t_exit in [113.35, 110.3] {
+            let mut runs = session([300, 700, 1100, 400, 1000], [0; 5]);
+            runs[1].measured.as_mut().unwrap().t_exit = Some(t_exit);
+            assert_eq!(verdict_of(&runs), Verdict::Fail, "exit at {t_exit}");
+        }
+    }
+
     #[test]
     fn a_get_error_or_a_missing_line_fails_even_in_a_control() {
         let mut runs = session([300, 700, 1100, 400, 1000], [0; 5]);
