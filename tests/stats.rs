@@ -121,6 +121,37 @@ fn page_counts_match_vm_stat() {
     panic!("no attempt matched vm_stat: {last}");
 }
 
+/// Page counts and byte sizes sit side by side in the JSON, so each page count says so in its
+/// name (issue #72). Unsuffixed sizes are bytes.
+#[test]
+fn json_names_page_counts_by_unit() {
+    let json = serde_json::to_value(SystemMemory::read().unwrap()).unwrap();
+    let mut keys: Vec<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "active_pages",
+            "cached",
+            "compressor_pages",
+            "free_pages",
+            "inactive_pages",
+            "page_size",
+            "pressure",
+            "purgeable_pages",
+            "speculative_pages",
+            "swap",
+            "total",
+            "wired_pages",
+        ]
+    );
+}
+
 #[test]
 fn page_size_matches_vm_stat_header() {
     let out = Command::new("vm_stat").output().unwrap();

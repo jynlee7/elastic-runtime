@@ -10,6 +10,9 @@ use elastic::{
 use serde::Serialize;
 
 /// Print one JSON line per memory-pressure level change, starting with the current level.
+///
+/// Fields ending in `_pages` count VM pages of `page_size` bytes each. Every other size is in
+/// bytes.
 #[derive(clap::Args)]
 pub struct Args {}
 
