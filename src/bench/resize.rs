@@ -840,8 +840,8 @@ impl Events {
 const NOT_BEFORE_WINDOW: &str = "main runs whose shrink ended after the first window or missed \
                                  its deadline";
 const LATE_WATCHER: &str = "main runs whose watcher saw the launch over 250 ms after Chess started";
-const LATE_GROW: &str = "main runs not back to full within grace + 0.5 s of the exit, or warming \
-                         past 120 s";
+const LATE_GROW: &str = "main runs whose grow started under grace after the exit or ended over \
+                         grace + 0.5 s after it, or warming past 120 s";
 const BROKEN: &str = "runs whose final hold line shows a hash mismatch or a get error";
 const INCOMPLETE: &str = "runs missing a required events line or mark";
 const OVER_FLOOR: &str = "shrinks with mincore at the window over floor + still pinned + 2 MiB";
@@ -865,7 +865,12 @@ pub fn judge(runs: &[Run], grace: Duration) -> (Vec<Criterion>, Verdict) {
     });
     let late_grow = count(&|_, m| {
         let back = (grace + GROW_SLACK).as_secs_f64();
-        !(m.grow_back().is_some_and(|g| g <= back)
+        let after_grace = m
+            .grow
+            .zip(m.t_exit)
+            .is_some_and(|(g, exit)| g.at - exit >= grace.as_secs_f64());
+        !(after_grace
+            && m.grow_back().is_some_and(|g| g <= back)
             && m.warm_time()
                 .is_some_and(|w| w <= WARM_END_LIMIT.as_secs_f64()))
     });
@@ -1268,6 +1273,17 @@ mod tests {
         let mut runs = session([300, 700, 1100, 400, 1000], [0; 5]);
         runs[1].measured.as_mut().unwrap().t_exit = Some(109.5);
         assert_eq!(verdict_of(&runs), Verdict::Fail);
+    }
+
+    /// The grow starts at 113.15 and ends at 113.45. An exit at 113.35 is a grow-back of
+    /// 0.1 s, and one at 110.3 starts the grow 2.85 s after the exit, inside the 3 s grace.
+    #[test]
+    fn a_grow_inside_the_grace_fails() {
+        for t_exit in [113.35, 110.3] {
+            let mut runs = session([300, 700, 1100, 400, 1000], [0; 5]);
+            runs[1].measured.as_mut().unwrap().t_exit = Some(t_exit);
+            assert_eq!(verdict_of(&runs), Verdict::Fail, "exit at {t_exit}");
+        }
     }
 
     #[test]
