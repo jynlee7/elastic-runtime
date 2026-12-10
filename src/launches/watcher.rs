@@ -15,7 +15,7 @@ use std::{
 use serde::{Serialize, Serializer};
 
 use super::{
-    AppCategory, BundleInfo, enclosing_app,
+    AppCategory, BundleInfo, enclosing_apps,
     sys::{self, Registration},
 };
 
@@ -442,15 +442,16 @@ fn promote(
 
 /// The app `pid` is running at `exe`, if `exe` is the main executable of a foreground app.
 ///
-/// Every other executable in the bundle is skipped: nested helper apps
-/// (`Game.app/Contents/Frameworks/Helper.app/...`) and siblings of the main executable in
-/// `Contents/MacOS`, such as a launcher's crash handler.
+/// The app is the innermost enclosing bundle that `exe` is the main executable of, so a game
+/// nested inside a launcher's bundle is reported as itself. Every other executable is skipped:
+/// background-only helper apps (`Game.app/Contents/Frameworks/Helper.app/...`) and siblings of
+/// the main executable in `Contents/MacOS`, such as a launcher's crash handler.
 fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
-    let path = enclosing_app(exe)?;
-    let bundle = BundleInfo::read(&path).ok()?;
-    if bundle.background_only || !runs_main_executable(exe, &path, &bundle.executable) {
-        return None;
-    }
+    let (path, bundle) = enclosing_apps(exe).find_map(|path| {
+        let bundle = BundleInfo::read(path).ok()?;
+        let runs = !bundle.background_only && runs_main_executable(exe, path, &bundle.executable);
+        runs.then(|| (path.to_path_buf(), bundle))
+    })?;
     let name = bundle
         .name
         .or_else(|| Some(path.file_stem()?.to_string_lossy().into_owned()))?;
@@ -724,6 +725,70 @@ mod tests {
         std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
         assert_eq!(found, vec![(9, "test.game".to_owned())]);
         assert_eq!(helper, []);
+    }
+
+    /// League of Legends' layout: the game is its own app inside the launcher's bundle, and the
+    /// launcher's main executable is another nested app.
+    #[test]
+    fn game_nested_inside_a_launcher_bundle_is_reported() {
+        let root = std::env::temp_dir().join(format!("elastic-nested-{}", std::process::id()));
+        let launcher = root.join("Launcher.app");
+        let game = launcher.join("Contents/LoL/Game/Game.app");
+        std::fs::create_dir_all(game.join("Contents/MacOS")).unwrap();
+        let write_info = |bundle: &Path, entries: &[(&str, &str)]| {
+            let info = entries
+                .iter()
+                .map(|&(k, v)| (k.to_owned(), plist::Value::from(v)));
+            plist::Value::Dictionary(info.collect())
+                .to_file_xml(bundle.join("Contents/Info.plist"))
+                .unwrap();
+        };
+        write_info(
+            &launcher,
+            &[
+                ("CFBundleIdentifier", "test.launcher"),
+                ("CFBundleExecutable", "LoL/Client.app/Contents/MacOS/Client"),
+            ],
+        );
+        write_info(
+            &game,
+            &[
+                ("CFBundleIdentifier", "test.game"),
+                ("CFBundleExecutable", "Game"),
+                ("LSApplicationCategoryType", "public.app-category.games"),
+                ("LSUIElement", "0"),
+            ],
+        );
+        let exe = game.join("Contents/MacOS/Game");
+        std::fs::write(&exe, "binary").unwrap();
+        let found = launches(&exe);
+        let resolved = app(9, &exe, &GameRules::default());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, vec![(9, "test.game".to_owned())]);
+        let resolved = resolved.expect("the nested game resolves");
+        assert!(resolved.is_game);
+        assert_eq!(resolved.path, game);
+    }
+
+    /// A helper app that is its bundle's main executable, so only `LSUIElement` keeps it from
+    /// being reported as an app nested inside the game.
+    #[test]
+    fn background_only_helper_app_nested_inside_a_game_is_not_reported() {
+        let bundle = game_bundle("bg-helper", "Game");
+        let helper = bundle.join("Contents/Frameworks/Helper.app");
+        std::fs::create_dir_all(helper.join("Contents/MacOS")).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), "test.game.helper".into());
+        info.insert("CFBundleExecutable".into(), "Helper".into());
+        info.insert("LSUIElement".into(), true.into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(helper.join("Contents/Info.plist"))
+            .unwrap();
+        let exe = helper.join("Contents/MacOS/Helper");
+        std::fs::write(&exe, "binary").unwrap();
+        let found = launches(&exe);
+        std::fs::remove_dir_all(bundle.parent().unwrap()).unwrap();
+        assert_eq!(found, []);
     }
 
     /// `Game.app` whose `#!` main executable runs `Contents/Resources/game`, which ships a

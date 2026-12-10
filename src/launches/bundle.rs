@@ -73,16 +73,15 @@ impl BundleInfo {
     }
 }
 
-/// The outermost `.app` directory containing `executable`, if any.
+/// The `.app` directories containing `executable`, innermost first.
 ///
-/// Outermost, because helper apps nest inside the main bundle
-/// (`Game.app/Contents/Frameworks/Helper.app/...`) and the main one is what has the category.
-pub fn enclosing_app(executable: &Path) -> Option<PathBuf> {
+/// Both helpers (`Game.app/Contents/Frameworks/Helper.app/...`) and whole games
+/// (`League of Legends.app/Contents/LoL/Game/LeagueofLegends.app/...`) nest inside another
+/// bundle, so the caller decides which one the executable belongs to.
+pub fn enclosing_apps(executable: &Path) -> impl Iterator<Item = &Path> {
     executable
         .ancestors()
         .filter(|p| p.extension().is_some_and(|e| e == "app"))
-        .last()
-        .map(Path::to_path_buf)
 }
 
 #[cfg(test)]
@@ -111,10 +110,12 @@ mod tests {
     }
 
     #[test]
-    fn enclosing_app_is_outermost() {
+    fn enclosing_apps_are_innermost_first() {
         let exe = Path::new("/Apps/Game.app/Contents/Frameworks/H.app/Contents/MacOS/H");
-        assert_eq!(enclosing_app(exe), Some("/Apps/Game.app".into()));
-        assert_eq!(enclosing_app(Path::new("/usr/bin/true")), None);
+        let apps: Vec<_> = enclosing_apps(exe).collect();
+        let expected = ["/Apps/Game.app/Contents/Frameworks/H.app", "/Apps/Game.app"];
+        assert_eq!(apps, expected.map(Path::new));
+        assert_eq!(enclosing_apps(Path::new("/usr/bin/true")).count(), 0);
     }
 
     #[test]
