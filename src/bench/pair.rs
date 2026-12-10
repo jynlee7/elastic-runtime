@@ -31,7 +31,7 @@ use super::serve::{RESIDENT_SLACK, hash, load_err};
 use super::sys::load_average;
 use crate::gguf::{self, TensorId};
 use crate::loader::{
-    Budget, Loader,
+    Budget, Loader, TensorRef,
     ledger::PAGE_SIZE,
     policy::Lru,
     sys::Anon,
@@ -527,13 +527,14 @@ fn fitting(hot: &[(TensorId, u64)], budget: u64) -> &[(TensorId, u64)] {
 /// and checking its hash against the first read. A pass ends early when the budget changes.
 fn hold(loader: &Loader, hot: &[(TensorId, u64)], stop: &AtomicBool, counters: &HoldCounters) {
     let mut hashes: Vec<Option<u64>> = vec![None; loader.index().len()];
+    let ids: Vec<TensorRef> = loader.tensors().map(|(id, _)| id).collect();
     while !stop.load(Ordering::Relaxed) {
         let budget = loader.usage().budget;
         for &(id, _) in fitting(hot, budget) {
             if stop.load(Ordering::Relaxed) || loader.usage().budget != budget {
                 break;
             }
-            match loader.get(id) {
+            match loader.get(ids[id.index()]) {
                 Ok(guard) => {
                     counters.gets.fetch_add(1, Ordering::Relaxed);
                     let h = hash(&guard);

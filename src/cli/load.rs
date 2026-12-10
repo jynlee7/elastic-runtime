@@ -38,7 +38,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let loader = super::open_model(&args.path, args.budget)?;
     let start = Instant::now();
     let (mut bytes_read, mut max_charged) = (0, 0);
-    for (id, info) in loader.index().iter() {
+    for (id, info) in loader.tensors() {
         let guard = loader.get(id)?;
         // Touch every page through the mapping, as a consumer would.
         std::hint::black_box(guard.iter().step_by(4096).fold(0u8, |a, &b| a ^ b));

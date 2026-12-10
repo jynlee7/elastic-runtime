@@ -503,9 +503,9 @@ pub unsafe fn run(config: &Config, mut on_pass: impl FnMut(usize, &Pass)) -> io:
         sampler.take(n, 0)?;
         loader.record(TraceSink::new());
         let mut pass = Pass::default();
-        for (i, (id, t)) in tensors.iter().enumerate() {
+        for (i, (id, t)) in loader.tensors().enumerate() {
             let start = Instant::now();
-            let guard = loader.get(*id).map_err(load_err)?;
+            let guard = loader.get(id).map_err(load_err)?;
             let got = Instant::now();
             let faults = Faults::now();
             let digest = hash(&guard);
