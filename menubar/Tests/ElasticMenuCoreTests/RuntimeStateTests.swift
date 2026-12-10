@@ -126,20 +126,32 @@ final class RuntimeStateTests: XCTestCase {
 
     func testGamesFileErrorIsShownUntilASaveWorks() throws {
         var object = try fixtureObject()
-        object["games_file_error"] = "Permission denied (os error 13)"
+        object["games_file_error"] = "cannot save /g/games.json: Permission denied (os error 13)"
         let failed = try decode(object)
-        XCTAssertEqual(failed.gamesFileError, "Permission denied (os error 13)")
-        XCTAssertEqual(failed.saveErrorRow, "Cannot save game list: Permission denied (os error 13)")
-        XCTAssertEqual(failed.rows.last, failed.saveErrorRow)
+        XCTAssertEqual(failed.gamesFileRow, "Game list: cannot save /g/games.json: Permission denied (os error 13)")
+        XCTAssertEqual(failed.rows.last, failed.gamesFileRow)
+        XCTAssertEqual(failed.treatRows, [failed.gamesFileRow])
 
         object["games_file_error"] = NSNull()
         let saved = try decode(object)
         XCTAssertNil(saved.gamesFileError)
-        XCTAssertNil(saved.saveErrorRow)
+        XCTAssertNil(saved.gamesFileRow)
         XCTAssertEqual(saved.rows.last, "Last resize shrank for Chess")
+        XCTAssertEqual(saved.treatRows, [])
 
         object["games_file_error"] = 13
         XCTAssertThrowsError(try decode(object), "a non-string error must fail")
+    }
+
+    /// A games file set aside at start names the moved file in the menu until a save works (#132).
+    func testGamesFileSetAsideAtStartShowsAboveTheCandidates() throws {
+        var object = try fixtureObject()
+        let why = "/g/games.json is not valid (expected value at line 1 column 1); moved to /g/games.json.bad"
+        object["games_file_error"] = why
+        object["candidates"] = []
+        let state = try decode(object)
+        XCTAssertEqual(state.rows.last, "Game list: \(why)")
+        XCTAssertEqual(state.treatRows, ["Game list: \(why)", RuntimeState.noCandidatesTitle])
     }
 
     func testCandidatesMayBeEmpty() throws {

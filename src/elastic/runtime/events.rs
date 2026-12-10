@@ -45,7 +45,8 @@ pub struct RuntimeState {
     pub games: Vec<String>,
     /// The apps the menu can mark as games, each with whether it is marked.
     pub candidates: Vec<Candidate>,
-    /// Why the last save of the marked apps failed, or `None` after a save that worked.
+    /// Why the marked apps are not safe in the games file: the last save failed, or the file was
+    /// not valid at start and was set aside. `None` from a clean start or after a save that worked.
     pub games_file_error: Option<String>,
     pub last_resize: Option<ResizeRecord>,
     pub warming: bool,

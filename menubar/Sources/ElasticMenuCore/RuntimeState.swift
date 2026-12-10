@@ -17,7 +17,8 @@ public struct RuntimeState: Decodable, Equatable, Sendable {
     public let paused: Bool
     public let games: [String]
     public let candidates: [Candidate]
-    /// Why the runtime could not save the marked apps. `nil` once a save works.
+    /// Why the marked apps are not safe in the games file: a save failed, or the file was not valid
+    /// at start and was set aside. `nil` once a save works.
     public let gamesFileError: String?
     public let lastResize: Resize?
 
@@ -155,11 +156,16 @@ public extension RuntimeState {
             "Memory pressure \(pressure.rawValue)",
             games.isEmpty ? "No games running" : "Playing \(games.joined(separator: ", "))",
             lastResize.map { "Last resize \($0.menuText)" } ?? "No resize yet",
-        ] + [saveErrorRow].compactMap { $0 }
+        ] + [gamesFileRow].compactMap { $0 }
     }
 
     /// Shown in the main rows and atop the "Treat as game" submenu while marks are not saved.
-    var saveErrorRow: String? { gamesFileError.map { "Cannot save game list: \($0)" } }
+    var gamesFileRow: String? { gamesFileError.map { "Game list: \($0)" } }
+
+    /// The rows of the "Treat as game" submenu above the candidates' toggles.
+    var treatRows: [String] {
+        [gamesFileRow].compactMap { $0 } + (candidates.isEmpty ? [Self.noCandidatesTitle] : [])
+    }
 
     /// The text beside the icon.
     var title: String { paused ? "\(gib(budget))G ⏸" : "\(gib(budget))G" }

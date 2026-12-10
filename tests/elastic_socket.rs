@@ -514,6 +514,7 @@ fn marking_a_running_app_shrinks_now_and_survives_a_restart() {
     let mut client = Client::new(connect(&socket, None));
 
     let (listed, _) = client.until(|l| candidate_marked(l, "com.apple.Notes").is_some());
+    assert_eq!(listed["games_file_error"], Value::Null, "no file: {listed}");
     assert_eq!(candidate_marked(&listed, "com.apple.Notes"), Some(false));
     assert_eq!(listed["games"], serde_json::json!([]));
     assert_eq!(listed["budget"], 64 << 20);
@@ -534,6 +535,11 @@ fn marking_a_running_app_shrinks_now_and_survives_a_restart() {
     let mut runtime = Runtime::spawn(&model, &dir, &socket, NOTES);
     let mut client = Client::new(connect(&socket, None));
     let (shrunk, _) = client.until(|l| cause(l) == "game");
+    assert_eq!(
+        shrunk["games_file_error"],
+        Value::Null,
+        "valid file: {shrunk}"
+    );
     assert_eq!(shrunk["last_resize"]["cause"]["name"], "Notes");
 
     client.send("{\"game\":{\"bundle_id\":\"com.apple.Notes\",\"treat\":false}}\n");
@@ -551,14 +557,26 @@ fn a_corrupt_games_file_is_set_aside_and_the_runtime_starts_empty() {
     fs::write(dir.join("games.json"), "{ not json").unwrap();
     let mut runtime = Runtime::spawn(&model, &dir, &socket, NOTES);
     let mut client = Client::new(connect(&socket, None));
-    let (listed, _) = client.until(|l| candidate_marked(l, "com.apple.Notes").is_some());
+    // The menu learns why the marks are gone from the first line it reads (#132).
+    let (first, _) = client.next().unwrap();
+    let bad = dir.join("games.json.bad").display().to_string();
+    let error = first["games_file_error"].as_str().unwrap_or_default();
+    assert!(error.contains(&bad), "{first}");
+    // A state line is written only on a change, so the first line may already be the last one.
+    let lists_notes = |l: &Value| candidate_marked(l, "com.apple.Notes").is_some();
+    let listed = if lists_notes(&first) {
+        first
+    } else {
+        client.until(lists_notes).0
+    };
     assert_eq!(candidate_marked(&listed, "com.apple.Notes"), Some(false));
     assert_eq!(
         fs::read_to_string(dir.join("games.json.bad")).unwrap(),
         "{ not json"
     );
     client.send("{\"game\":{\"bundle_id\":\"com.apple.Notes\",\"treat\":true}}\n");
-    client.until(|l| cause(l) == "game");
+    let (marked, _) = client.until(|l| cause(l) == "game");
+    assert_eq!(marked["games_file_error"], Value::Null, "{marked}");
     assert_eq!(saved_ids(&dir), ["com.apple.Notes"]);
     runtime.terminate();
 }
