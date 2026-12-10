@@ -88,7 +88,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let loader = super::open_model(&args.model, full)?;
     // The ledger charges the pages a tensor touches, so an unaligned tensor can need a page more
     // than its length.
-    let largest = loader.index().iter().map(|(_, t)| tensor_pages(t)).max();
+    let largest = loader.tensors().map(|(_, t)| tensor_pages(t)).max();
     let largest = Bytes(largest.unwrap_or(0) * PAGE_SIZE);
     let floor = args.floor.unwrap_or(largest.max(MIN_FLOOR));
     if floor < largest {

@@ -81,7 +81,7 @@ fn the_hold_client_stops_missing_once_its_set_is_resident() {
     let model = model();
     // Two tensors' bytes fit 8 MiB, but their pages take 513 of its 512.
     let loader = open(&model, FLOOR);
-    let first = loader.index().iter().next().unwrap().1;
+    let first = loader.tensors().next().unwrap().1;
     assert_eq!(first.len.0, 4 * MIB);
     assert_eq!(tensor_pages(first), 4 * MIB / PAGE_SIZE + 1);
 
