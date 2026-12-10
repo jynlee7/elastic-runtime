@@ -82,7 +82,7 @@ fn serves_the_real_model_twice_through_a_384_mib_budget() {
     let (mut max_resident, mut max_charged, mut samples, mut bytes_read) = (0, 0, 0, 0u64);
     let mut last_sample = Instant::now();
     for pass in 0..2 {
-        for (id, info) in loader.index().iter() {
+        for (id, info) in loader.tensors() {
             let t = Instant::now();
             let guard = loader.get(id).unwrap();
             get_time += t.elapsed();
@@ -92,7 +92,7 @@ fn serves_the_real_model_twice_through_a_384_mib_budget() {
             hash_time += t.elapsed();
             assert_eq!(
                 h,
-                reference[id.index()],
+                reference[id.id().index()],
                 "pass {pass}, tensor {}",
                 info.name
             );

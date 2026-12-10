@@ -14,8 +14,7 @@ use std::{
 
 use super::events::HoldStats;
 use crate::{
-    gguf::TensorId,
-    loader::{LoadError, Loader, hot_set},
+    loader::{LoadError, Loader, TensorRef, hot_set},
     stats::Bytes,
 };
 
@@ -96,7 +95,7 @@ impl Warmer {
     /// the generation changes. Returns when the sender is dropped.
     pub fn run(&self, loader: &Loader, requests: &Receiver<u64>) {
         while let Ok(generation) = requests.recv() {
-            for (id, _) in loader.index().iter() {
+            for (id, _) in loader.tensors() {
                 let usage = loader.usage();
                 if self.generation.load(Relaxed) != generation || usage.charged >= usage.budget {
                     break;
@@ -139,11 +138,11 @@ impl HoldCounters {
     /// the floor after a shrink and does not fight the game for memory. It reads the bytes with
     /// `pread`, so a file cut under it counts in `get_errors` and does not fault.
     pub fn run(&self, loader: &Loader, quit: &AtomicBool) {
-        let mut reference: HashMap<TensorId, u64> = HashMap::new();
+        let mut reference: HashMap<TensorRef, u64> = HashMap::new();
         let mut buf = vec![0u8; READ_CHUNK];
         while !quit.load(Relaxed) {
             let budget = loader.usage().budget;
-            for id in hot_set(loader.index().iter(), budget) {
+            for id in hot_set(loader.tensors(), budget) {
                 if quit.load(Relaxed) {
                     break;
                 }
@@ -168,7 +167,8 @@ impl HoldCounters {
                     self.hits.fetch_add(1, Relaxed);
                 } else {
                     self.misses.fetch_add(1, Relaxed);
-                    self.reread.fetch_add(loader.index().get(id).len.0, Relaxed);
+                    self.reread
+                        .fetch_add(loader.index().get(id.id()).len.0, Relaxed);
                 }
                 let mut hasher = DefaultHasher::new();
                 // A read through the mapping would raise SIGBUS if the file were cut.
