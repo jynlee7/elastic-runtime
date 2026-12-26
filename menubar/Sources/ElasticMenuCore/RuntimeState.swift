@@ -169,6 +169,18 @@ public extension RuntimeState {
 
     /// The text beside the icon.
     var title: String { paused ? "\(gib(budget))G ⏸" : "\(gib(budget))G" }
+
+    /// What VoiceOver reads for the menu bar item: the app, the budget with its total and unit, and
+    /// whether resizing is paused.
+    var accessibilityTitle: String {
+        "Elastic runtime, budget \(gib(budget)) of \(gib(full)) GiB" + (paused ? ", resizing paused" : "")
+    }
+
+    static let symbol = "memorychip"
+    /// The symbol when no state is shown. SF Symbols has no slashed `memorychip`.
+    static let disconnectedSymbol = "power"
+    static let notRunningAccessibilityTitle = "Elastic runtime not running"
+    static let incompatibleAccessibilityTitle = "Elastic runtime version not supported, update the menu app"
 }
 
 public func gib(_ bytes: UInt64) -> String { String(format: "%.1f", Double(bytes) / 1_073_741_824) }
