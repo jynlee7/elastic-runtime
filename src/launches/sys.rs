@@ -50,6 +50,52 @@ pub fn pid_path(pid: libc::pid_t) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(buf)))
 }
 
+/// `argv[0]` of `pid` as its memory holds it now, read with `KERN_PROCARGS2`. Unlike
+/// [`pid_path`], this sees a process writing over its own arguments, as Wine's loader does to
+/// show the Windows program it runs. An error if `pid` exited or is not ours to inspect.
+pub fn argv0(pid: libc::pid_t) -> io::Result<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut len = 0;
+    // SAFETY: a null buffer asks for the size in bytes needed, written to `len`.
+    let sized = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if sized != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: `buf` is writable for the `len` bytes passed, and the kernel writes back how many
+    // it filled.
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    buf.truncate(len);
+    // `argc`, then the executable path, NUL-padded, then `argv`, each string NUL-terminated.
+    let strings = buf.get(size_of::<libc::c_int>()..).unwrap_or_default();
+    let mut fields = strings.split(|&b| b == 0).filter(|s| !s.is_empty());
+    let argv0 = fields
+        .nth(1)
+        .ok_or_else(|| io::Error::other("no argv[0]"))?;
+    Ok(String::from_utf8_lossy(argv0).into_owned())
+}
+
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> *const c_void;

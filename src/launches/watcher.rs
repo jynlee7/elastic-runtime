@@ -133,7 +133,7 @@ pub fn watch(
         &mut seen,
         sys::list_pids()?,
         Instant::now(),
-        read_path,
+        read_exe,
         |pid, exe| app(pid, exe, &rules),
         sys::registration,
         at,
@@ -158,7 +158,7 @@ pub fn watch(
                         &mut seen,
                         pids,
                         Instant::now(),
-                        read_path,
+                        read_exe,
                         |pid, exe| app(pid, exe, &rules),
                         sys::registration,
                         at,
@@ -188,9 +188,19 @@ impl Drop for Watcher {
     }
 }
 
+/// What a pid runs.
+#[derive(Debug, PartialEq, Eq)]
+enum Exe {
+    /// A Mac executable, by the path the kernel reports.
+    Mac(PathBuf),
+    /// A Windows program run by Wine's loader, by the image path Wine wrote over `argv[0]`, such
+    /// as `C:\Games\Game.exe`. Every Windows process under Wine has the loader as its executable.
+    Windows(String),
+}
+
 /// What we know about a running pid.
 struct Proc {
-    exe: PathBuf,
+    exe: Exe,
     first_seen: Instant,
     role: Role,
 }
@@ -230,8 +240,27 @@ struct Seen {
     apps: Apps,
 }
 
-fn read_path(pid: libc::pid_t) -> Option<PathBuf> {
-    sys::pid_path(pid).ok()
+fn read_exe(pid: libc::pid_t) -> Option<Exe> {
+    exe(sys::pid_path(pid).ok()?, || sys::argv0(pid).ok())
+}
+
+/// What a process at `path` runs, given a way to read its `argv[0]`. `None` for a Wine loader
+/// that has not yet written its Windows program over `argv[0]`, so the next scan reads it again:
+/// the first Windows process of a prefix kept the loader's path there for over 0.5 s while Wine
+/// started its services.
+fn exe(path: PathBuf, argv0: impl FnOnce() -> Option<String>) -> Option<Exe> {
+    let is_loader = |p: &Path| {
+        p.file_name().is_some_and(|name| {
+            ["wine", "wine64", "wine-preloader", "wine64-preloader"]
+                .iter()
+                .any(|loader| name == *loader)
+        })
+    };
+    if !is_loader(&path) {
+        return Some(Exe::Mac(path));
+    }
+    let image = argv0()?;
+    (!is_loader(Path::new(&image))).then_some(Exe::Windows(image))
 }
 
 fn running(seen: &Seen) -> Vec<App> {
@@ -244,12 +273,14 @@ fn running(seen: &Seen) -> Vec<App> {
 /// stamped `at`, as [`by_bundle`] folds them from the pids' changes. Quits of pids that left the
 /// list come first, then each pid in order: the quit of an app it stopped being, then the launch
 /// of the app it became. `read` is called only for pids first seen within [`EXEC_WINDOW`];
-/// `resolve` for each new or changed path. A resolved app's pid counts once `registration` says
-/// LaunchServices registered it as a regular app, as [`promote`] decides, checked until it does,
-/// with no time limit: on each scan while it is unregistered and within [`REGISTER_WINDOW`] of
-/// first being seen, or regular and launching, and every [`HELD_BACK_RECHECK`] otherwise, and at
-/// once when a counted pid of its bundle quits.
-/// Beyond new or changed paths, `registration` is called only for those held-back pids.
+/// `resolve` for each new or changed Mac executable. A resolved app's pid counts once
+/// `registration` says LaunchServices registered it as a regular app, as [`promote`] decides,
+/// checked until it does, with no time limit: on each scan while it is unregistered and within
+/// [`REGISTER_WINDOW`] of first being seen, or regular and launching, and every
+/// [`HELD_BACK_RECHECK`] otherwise, and at once when a counted pid of its bundle quits.
+/// Beyond new or changed paths, `registration` is called only for those held-back pids. A
+/// Windows program counts at once, as [`windows_app`] resolves it: Wine registers no app with
+/// LaunchServices to wait for.
 ///
 /// Comparing paths, not just pids, matters because launchd starts an app as `xpcproxy` and
 /// then execs the app's executable in the same pid about 40 ms later. A scan that lands in
@@ -258,7 +289,7 @@ fn update(
     Seen { procs: seen, apps }: &mut Seen,
     mut pids: Vec<libc::pid_t>,
     now: Instant,
-    mut read: impl FnMut(libc::pid_t) -> Option<PathBuf>,
+    mut read: impl FnMut(libc::pid_t) -> Option<Exe>,
     mut resolve: impl FnMut(libc::pid_t, &Path) -> Option<App>,
     mut registration: impl FnMut(libc::pid_t) -> Registration,
     at: SystemTime,
@@ -300,12 +331,24 @@ fn update(
         {
             events.push(AppEvent::Quit { at, app });
         }
-        let role = match resolve(pid, &exe) {
-            None => Role::Other,
-            Some(app) => Role::HeldBack {
-                app,
-                next_check: now,
-                launching_since: None,
+        let role = match &exe {
+            Exe::Mac(path) => match resolve(pid, path) {
+                None => Role::Other,
+                Some(app) => Role::HeldBack {
+                    app,
+                    next_check: now,
+                    launching_since: None,
+                },
+            },
+            Exe::Windows(image) => match windows_app(pid, image) {
+                None => Role::Other,
+                Some(app) => {
+                    events.push(AppEvent::Launch {
+                        at,
+                        app: app.clone(),
+                    });
+                    Role::App(app)
+                }
             },
         };
         let mut proc = Proc {
@@ -465,6 +508,31 @@ fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
     })
 }
 
+/// The app a Windows program at `image` under Wine is, named for its `.exe` and keyed by `image`,
+/// so its processes are one launch. For a program another Windows program starts, Wine writes its
+/// Windows path (`C:\Games\Game.exe`); for the program a shell command names, the path as typed,
+/// which can be a Unix one. `None` for Wine's own programs: those under `C:\windows\`, and
+/// `start.exe`, which runs a command such as `wine cmd`. A Windows program on a Mac is almost
+/// always a game, and one that is not still claims memory the runtime wants back, so every other
+/// one is a game.
+fn windows_app(pid: libc::pid_t, image: &str) -> Option<App> {
+    let file = image.rsplit(['/', '\\']).next()?;
+    let (stem, ext) = file.rsplit_once('.')?;
+    let own = image.to_ascii_lowercase().starts_with(r"c:\windows\")
+        || stem.eq_ignore_ascii_case("start");
+    if stem.is_empty() || !ext.eq_ignore_ascii_case("exe") || own {
+        return None;
+    }
+    Some(App {
+        pid,
+        bundle_id: None,
+        name: stem.to_owned(),
+        path: PathBuf::from(image),
+        category: None,
+        is_game: true,
+    })
+}
+
 /// Whether a process at `exe` is what launching the bundle at `bundle` runs.
 ///
 /// The kernel reports the file it executed, which is not always `main` as spelled in
@@ -520,6 +588,8 @@ mod tests {
         /// Pids registered as regular that have not finished launching. Every other pid is
         /// regular and finished launching.
         launching: Vec<libc::pid_t>,
+        /// `argv[0]` by pid, for pids running a Wine loader.
+        argv0: Vec<(libc::pid_t, &'static str)>,
     }
 
     impl Scans {
@@ -532,6 +602,7 @@ mod tests {
                 unregistered: Vec::new(),
                 not_regular: Vec::new(),
                 launching: Vec::new(),
+                argv0: Vec::new(),
             }
         }
 
@@ -544,10 +615,12 @@ mod tests {
         ) -> Vec<(&'static str, libc::pid_t, String)> {
             let now = self.start + Duration::from_millis(ms);
             let pids = procs.iter().map(|&(pid, _)| pid).collect();
+            let argv0 = &self.argv0;
             let read = |pid| {
                 self.reads += 1;
-                let exe = procs.iter().find(|&&(p, _)| p == pid)?.1?;
-                Some(PathBuf::from(exe))
+                let path = procs.iter().find(|&&(p, _)| p == pid)?.1?;
+                let argv0 = || Some(argv0.iter().find(|&&(p, _)| p == pid)?.1.to_owned());
+                exe(PathBuf::from(path), argv0)
             };
             let rules = GameRules::default();
             let resolve = |pid, exe: &Path| app(pid, exe, &rules);
@@ -1305,6 +1378,48 @@ mod tests {
         assert_eq!(events, [("quit", 7, "com.apple.Chess".to_owned())]);
         let events = scans.events(5000, &[(7, Some(CALCULATOR))]);
         assert_eq!(events, [("launch", 7, "com.apple.calculator".to_owned())]);
+    }
+
+    const WINE: &str = "/Wine/lib/wine/x86_64-unix/wine";
+
+    #[test]
+    fn each_windows_program_under_wine_is_one_game_launch_and_quit() {
+        let mut scans = Scans::new();
+        scans.at(0, &[]);
+        let wine = [8, 9, 10, 11, 12].map(|pid| (pid, Some(WINE)));
+        scans.argv0 = vec![
+            (8, WINE),
+            (9, r"C:\windows\system32\services.exe"),
+            (10, "start.exe"),
+            (11, r"C:\Games\Game.exe"),
+            (12, r"C:\Games\Game.exe"),
+        ];
+        assert_eq!(scans.at(100, &wine), [(11, String::new())]);
+        let apps = |scans: &Scans| -> Vec<(libc::pid_t, String, PathBuf, bool)> {
+            let apps = running(&scans.seen).into_iter();
+            apps.map(|app| (app.pid, app.name, app.path, app.is_game))
+                .collect()
+        };
+        let game = (11, "Game".to_owned(), r"C:\Games\Game.exe".into(), true);
+        assert_eq!(apps(&scans), std::slice::from_ref(&game));
+        // Wine writes the program over the loader's `argv[0]` late, even past the exec window.
+        scans.argv0[0].1 = "/Users/me/Games/TOOL.EXE";
+        assert_eq!(scans.at(5000, &wine), [(8, String::new())]);
+        let tool = (
+            8,
+            "TOOL".to_owned(),
+            "/Users/me/Games/TOOL.EXE".into(),
+            true,
+        );
+        assert_eq!(apps(&scans), [tool, game.clone()]);
+        assert_eq!(scans.events(5100, &wine[1..]), [("quit", 8, String::new())]);
+        assert_eq!(scans.events(5200, &wine[1..4]), []);
+        assert_eq!(apps(&scans), [game]);
+        assert_eq!(
+            scans.events(5300, &wine[1..3]),
+            [("quit", 11, String::new())]
+        );
+        assert_eq!(scans.lookups, 0);
     }
 
     #[test]

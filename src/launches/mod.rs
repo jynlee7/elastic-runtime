@@ -36,6 +36,11 @@
 //! The bundle's `LSApplicationCategoryType`. Many Steam and Windows-port games declare none,
 //! so they are reported with `is_game: false` unless [`GameRules::extra`] names their bundle id.
 //!
+//! A Windows program under Wine (CrossOver, Whisky, Game Porting Toolkit) runs as Wine's loader
+//! binary, which belongs to no app bundle. The watcher reads the program from the loader's
+//! `argv[0]`, which Wine rewrites to the program's path, and reports each `.exe` as a game with
+//! no bundle id, except Wine's own: `start.exe` and the programs under `C:\windows\`.
+//!
 //! # Quits
 //!
 //! The same scan sees an app's pid leave the list, so a quit is reported within one poll
