@@ -91,6 +91,21 @@ pub struct Mark {
     /// Per field: the first line after the action whose value differs from the last line before
     /// it, and the lag until the app showed it. `None` when no line changed that field.
     pub fields: Vec<(&'static str, Option<f64>)>,
+    /// For quit, the budget's grow back after it. The bar does not judge it, because the runtime
+    /// holds the grow while pressure is critical or still in its grace.
+    pub grow: Option<Grow>,
+}
+
+/// The first line after a quit whose budget is larger than before it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Grow {
+    /// From the quit until the app showed that line. `None` when the budget had not grown by the
+    /// end of the run.
+    pub lag: Option<f64>,
+    /// That line's cause: `games_quit`, or `pressure_eased` after a grow held by pressure.
+    pub cause: Option<String>,
+    /// The pressure level on the line that showed the quit.
+    pub pressure: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -452,9 +467,14 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
             .map(|a| a.at)
     })?
     .ok_or_else(|| io::Error::other("no quit line in --events"))?;
-    marks.push(mark(Action::Quit, t_exit, t_quit, &events, &trace, |s| {
-        s.games.is_empty() && s.cause() == Some("games_quit")
-    })?);
+    marks.push(mark(
+        Action::Quit,
+        t_exit,
+        t_quit,
+        &events,
+        &trace,
+        shows_quit,
+    )?);
     thread::sleep(SETTLE);
 
     // Stopping the runtime writes the final lines, so read the counts before it.
@@ -472,6 +492,9 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
         .collect();
     for (mark, end) in marks.iter_mut().zip(ends) {
         mark.fields = fields(&states, &trace_entries, mark.at, end);
+        if mark.action == Action::Quit {
+            mark.grow = grow(&states, &trace_entries, mark);
+        }
     }
     let changes = |differs: &dyn Fn(&State, &State) -> bool| {
         states.windows(2).filter(|w| differs(&w[0], &w[1])).count()
@@ -517,6 +540,25 @@ fn fields(
     ]
 }
 
+/// A quit is shown when `games` empties and the budget grew back for it.
+fn shows_quit(s: &State) -> bool {
+    s.games.is_empty() && s.cause() == Some("games_quit")
+}
+
+/// The grow after `quit`, read after the whole run. `None` when the quit was never shown.
+fn grow(states: &[State], trace: &[(u64, f64)], quit: &Mark) -> Option<Grow> {
+    let shown = states.iter().find(|s| Some(s.seq) == quit.seq)?;
+    let before = states.iter().rev().find(|s| s.at < quit.at)?.budget;
+    let grew = states
+        .iter()
+        .find(|s| s.at >= quit.at && s.budget.0 > before.0);
+    Some(Grow {
+        lag: grew.and_then(|g| Some(trace.iter().find(|&&(seq, _)| seq >= g.seq)?.1 - quit.at)),
+        cause: grew.and_then(|g| g.cause()).map(str::to_owned),
+        pressure: shown.pressure.clone(),
+    })
+}
+
 /// Finds the first state line at or after `seen_at` for which `shows` holds, then the app's trace
 /// entry for it. The lag runs from `at`, when the change happened.
 fn mark(
@@ -549,6 +591,7 @@ fn mark(
             shown_at: None,
             lag: None,
             fields: Vec::new(),
+            grow: None,
         });
     };
     let line = &states[i];
@@ -562,6 +605,7 @@ fn mark(
         shown_at,
         lag: shown_at.map(|t| t - at),
         fields: Vec::new(),
+        grow: None,
     })
 }
 
@@ -572,11 +616,11 @@ impl Report {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "| run | launch ms | pause ms | resume ms | quit ms | from watcher ms (launch/quit) | publish ms (launch/pause/resume/quit) | worst apply ms (all lines) | footprint / pressure changes |\n|---|---|---|---|---|---|---|---|---|"
+            "| run | launch ms | pause ms | resume ms | quit ms | from watcher ms (launch/quit) | publish ms (launch/pause/resume/quit) | worst apply ms (all lines) | footprint / pressure changes | grow after quit ms (cause, pressure) |\n|---|---|---|---|---|---|---|---|---|---|"
         );
         for (i, r) in self.runs.iter().enumerate() {
             if let Some(v) = &r.void {
-                let _ = writeln!(out, "| {} | void: {v} | | | | | | | |", i + 1);
+                let _ = writeln!(out, "| {} | void: {v} | | | | | | | | |", i + 1);
                 continue;
             }
             let find = |a| r.marks.iter().find(|m: &&Mark| m.action == a);
@@ -587,9 +631,21 @@ impl Report {
                 .iter()
                 .map(|m| ms(m.line_at.map(|t| t - m.seen_at)))
                 .collect();
+            let grow =
+                find(Action::Quit)
+                    .and_then(|m| m.grow.as_ref())
+                    .map_or("never".to_owned(), |g| match g.lag {
+                        Some(lag) => format!(
+                            "{:.0} ({}, {})",
+                            lag * 1e3,
+                            g.cause.as_deref().unwrap_or("none"),
+                            g.pressure
+                        ),
+                        None => format!("held ({})", g.pressure),
+                    });
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} / {} | {} | {} | {} / {} |",
+                "| {} | {} | {} | {} | {} | {} / {} | {} | {} | {} / {} | {grow} |",
                 i + 1,
                 lag(Action::Launch),
                 lag(Action::Pause),
@@ -658,34 +714,9 @@ mod tests {
         assert_eq!(footprint(1.5), None);
     }
 
-    /// Chess starts at 100 s, the watcher reports it at 105 s, and the app shows it 10 ms later.
-    #[test]
-    fn a_launch_the_watcher_saw_late_fails() {
-        let dir = std::env::temp_dir();
-        let tag = format!("elastic-menu-test-{}", process::id());
-        let (events, trace) = (
-            dir.join(format!("{tag}.events")),
-            dir.join(format!("{tag}.trace")),
-        );
-        let _cleanup = [&events, &trace].map(|p| Remove(p.clone()));
-        fs::write(
-            &events,
-            concat!(
-                r#"{"line":"state","seq":1,"at":99.0,"budget":0,"paused":false,"games":[],"footprint":0,"pressure":"normal","last_resize":null}"#,
-                "\n",
-                r#"{"line":"state","seq":2,"at":105.005,"budget":0,"paused":false,"games":["Chess"],"footprint":0,"pressure":"normal","last_resize":{"cause":{"kind":"game"}}}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        fs::write(&trace, "1 99.001\n2 105.01\n").unwrap();
-        let launch = |at| {
-            mark(Action::Launch, at, 105.0, &events, &trace, |s| {
-                s.games.iter().any(|g| g == "Chess") && s.cause() == Some("game")
-            })
-            .unwrap()
-        };
-        let quick = |action| Mark {
+    /// A mark the app showed 1 ms after the action.
+    fn quick(action: Action) -> Mark {
+        Mark {
             action,
             at: 0.0,
             seen_at: 0.0,
@@ -694,27 +725,116 @@ mod tests {
             shown_at: Some(0.001),
             lag: Some(0.001),
             fields: Vec::new(),
+            grow: None,
+        }
+    }
+
+    /// Whether one run passes with `real` in place of its quick mark.
+    fn passes(real: Mark) -> bool {
+        let marks = ACTIONS
+            .iter()
+            .map(|&a| {
+                if a == real.action {
+                    real.clone()
+                } else {
+                    quick(a)
+                }
+            })
+            .collect();
+        let run = Run {
+            void: None,
+            marks,
+            state_lines: 2,
+            trace_lines: 2,
+            apply_lag_max: None,
+            footprint_changes: 0,
+            pressure_changes: 0,
         };
-        let pass = |launch: Mark| {
-            let run = Run {
-                void: None,
-                marks: vec![
-                    launch,
-                    quick(Action::Pause),
-                    quick(Action::Resume),
-                    quick(Action::Quit),
-                ],
-                state_lines: 2,
-                trace_lines: 2,
-                apply_lag_max: None,
-                footprint_changes: 0,
-                pressure_changes: 0,
-            };
-            judge(&[run], 1).1
+        judge(&[run], 1).1
+    }
+
+    /// Writes `events` and `trace` to temp files that are removed when the guard drops.
+    fn files(name: &str, events: &[&str], trace: &str) -> (PathBuf, PathBuf, [Remove; 2]) {
+        let dir = std::env::temp_dir();
+        let tag = format!("elastic-menu-test-{name}-{}", process::id());
+        let (e, t) = (
+            dir.join(format!("{tag}.events")),
+            dir.join(format!("{tag}.trace")),
+        );
+        fs::write(
+            &e,
+            events.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )
+        .unwrap();
+        fs::write(&t, trace).unwrap();
+        let cleanup = [&e, &t].map(|p| Remove(p.clone()));
+        (e, t, cleanup)
+    }
+
+    /// Chess starts at 100 s, the watcher reports it at 105 s, and the app shows it 10 ms later.
+    #[test]
+    fn a_launch_the_watcher_saw_late_fails() {
+        let (events, trace, _cleanup) = files(
+            "launch",
+            &[
+                r#"{"line":"state","seq":1,"at":99.0,"budget":0,"paused":false,"games":[],"footprint":0,"pressure":"normal","last_resize":null}"#,
+                r#"{"line":"state","seq":2,"at":105.005,"budget":0,"paused":false,"games":["Chess"],"footprint":0,"pressure":"normal","last_resize":{"cause":{"kind":"game"}}}"#,
+            ],
+            "1 99.001\n2 105.01\n",
+        );
+        let launch = |at| {
+            mark(Action::Launch, at, 105.0, &events, &trace, |s| {
+                s.games.iter().any(|g| g == "Chess") && s.cause() == Some("game")
+            })
+            .unwrap()
         };
         let late = launch(100.0);
         assert!((late.lag.unwrap() - 5.01).abs() < 1e-9);
-        assert!(!pass(late));
-        assert!(pass(launch(105.0)));
+        assert!(!passes(late));
+        assert!(passes(launch(105.0)));
+    }
+
+    /// Lines `elastic run --grace 0` wrote when pressure went critical under Chess and stayed
+    /// critical past its quit: Chess leaves `games` at once, the budget stays at the floor, and the
+    /// cause is still `game`.
+    const HELD: [&str; 2] = [
+        r#"{"line":"state","seq":8,"at":751.489,"budget":33554432,"paused":false,"games":["Chess"],"footprint":0,"pressure":"critical","last_resize":{"cause":{"kind":"game","name":"Chess"}}}"#,
+        r#"{"line":"state","seq":9,"at":753.990,"budget":33554432,"paused":false,"games":[],"footprint":0,"pressure":"critical","last_resize":{"cause":{"kind":"game","name":"Chess"}}}"#,
+    ];
+    /// The grow once the pressure grace ends, as the runtime wrote it when pressure eased under
+    /// Chess, moved to follow `HELD`.
+    const PRESSURE_EASED: &str = r#"{"line":"state","seq":13,"at":755.4,"budget":67108864,"paused":false,"games":[],"footprint":0,"pressure":"warn","last_resize":{"cause":{"kind":"pressure_eased"}}}"#;
+
+    #[test]
+    fn a_quit_whose_grow_pressure_holds_passes() {
+        let (events, trace, _cleanup) = files("held", &HELD, "8 751.49\n9 753.995\n");
+        let quit = mark(Action::Quit, 753.985, 753.99, &events, &trace, shows_quit).unwrap();
+        assert_eq!(quit.seq, Some(9));
+        assert!((quit.lag.unwrap() - 0.010).abs() < 1e-9);
+        let states = read_events(&events).unwrap().0;
+        assert_eq!(
+            grow(&states, &read_trace(&trace), &quit),
+            Some(Grow {
+                lag: None,
+                cause: None,
+                pressure: "critical".into(),
+            })
+        );
+        assert!(passes(quit));
+    }
+
+    #[test]
+    fn a_grow_held_by_pressure_reports_its_lag_and_cause() {
+        let (events, trace, _cleanup) = files(
+            "eased",
+            &[HELD[0], HELD[1], PRESSURE_EASED],
+            "8 751.49\n9 753.995\n13 755.405\n",
+        );
+        let quit = mark(Action::Quit, 753.985, 753.99, &events, &trace, shows_quit).unwrap();
+        let grow = grow(&read_events(&events).unwrap().0, &read_trace(&trace), &quit).unwrap();
+        assert!((grow.lag.unwrap() - 1.42).abs() < 1e-9);
+        assert_eq!(grow.cause.as_deref(), Some("pressure_eased"));
+        assert_eq!(grow.pressure, "critical");
+        assert!(passes(quit));
     }
 }
