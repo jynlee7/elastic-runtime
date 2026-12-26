@@ -70,7 +70,20 @@ import SwiftUI
             Divider()
             Button("Quit") { NSApplication.shared.terminate(nil) }
         } label: {
-            Text(model.state?.title ?? "-")
+            if let state = model.state {
+                HStack {
+                    Image(systemName: RuntimeState.symbol)
+                    Text(state.title)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(state.accessibilityTitle)
+            } else {
+                Image(systemName: RuntimeState.disconnectedSymbol)
+                    .accessibilityLabel(
+                        { if case .incompatible = model.event { true } else { false } }()
+                            ? RuntimeState.incompatibleAccessibilityTitle
+                            : RuntimeState.notRunningAccessibilityTitle)
+            }
         }
     }
 }

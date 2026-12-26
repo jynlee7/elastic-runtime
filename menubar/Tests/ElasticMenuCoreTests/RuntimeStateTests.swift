@@ -167,6 +167,18 @@ final class RuntimeStateTests: XCTestCase {
         XCTAssertEqual(RuntimeState.pauseTitle, "Pause resizing (keep full budget)")
     }
 
+    func testAccessibilityTitleNamesTheAppBudgetTotalAndPause() throws {
+        var object = try fixtureObject()
+        let state = try decode(object)
+        XCTAssertEqual(
+            state.accessibilityTitle, "Elastic runtime, budget \(gib(state.budget)) of \(gib(state.full)) GiB")
+        object["paused"] = true
+        XCTAssertEqual(
+            try decode(object).accessibilityTitle,
+            "Elastic runtime, budget \(gib(state.budget)) of \(gib(state.full)) GiB, resizing paused")
+        XCTAssertEqual(RuntimeState.notRunningAccessibilityTitle, "Elastic runtime not running")
+    }
+
     func testSplitterKeepsPartialTailAcrossReads() {
         var splitter = LineSplitter()
         XCTAssertEqual(splitter.feed(Data("ab\ncd".utf8)), [Data("ab".utf8)])
