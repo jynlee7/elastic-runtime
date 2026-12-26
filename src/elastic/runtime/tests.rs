@@ -428,8 +428,7 @@ fn resident_in_the_state_line_follows_the_model_bytes_in_ram_not_the_charge() {
 
         // Another process, or memory pressure, takes a resident tensor's pages.
         let (_, tensor) = loader
-            .index()
-            .iter()
+            .tensors()
             .find(|&(id, _)| loader.is_resident(id))
             .unwrap();
         let start = (tensor.offset / PAGE_SIZE * PAGE_SIZE) as usize;

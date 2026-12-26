@@ -40,9 +40,14 @@ impl Fixture {
     /// One 8 MiB embedding, 14 blocks of two 2 MiB matrices and two 4 KiB norms that share pages
     /// with their neighbours, and an output norm: just over 64 MiB.
     fn new() -> Arc<Self> {
+        Self::build(14, 0x9e37_79b9_7f4a_7c15)
+    }
+
+    /// The same layout with `blocks` blocks, its tensor bytes drawn from `seed`.
+    fn build(blocks: u32, seed: u64) -> Arc<Self> {
         let mut builder =
             GgufBuilder::new().tensor("token_embd.weight", GgmlType::F32, &[1024, 2048]);
-        for b in 0..14 {
+        for b in 0..blocks {
             builder = builder
                 .tensor(&format!("blk.{b}.attn_norm.weight"), GgmlType::F32, &[1024])
                 .tensor(
@@ -61,7 +66,7 @@ impl Fixture {
             .tensor("output_norm.weight", GgmlType::F32, &[1024])
             .build();
         let index = parse_reader(Cursor::new(&bytes), bytes.len() as u64).unwrap();
-        let mut rng = 0x9e37_79b9_7f4a_7c15;
+        let mut rng = seed;
         for word in bytes[index.data_start() as usize..].chunks_mut(8) {
             let r = xorshift(&mut rng).to_le_bytes();
             word.copy_from_slice(&r[..word.len()]);
@@ -98,31 +103,35 @@ impl Fixture {
         .unwrap()
     }
 
-    fn expected(&self, id: TensorId) -> &[u8] {
-        let t = self.index.get(id);
+    fn expected(&self, id: TensorRef) -> &[u8] {
+        let t = self.index.get(id.id());
         &self.bytes[t.offset as usize..(t.offset + t.len.0) as usize]
     }
+}
 
-    fn ids(&self) -> Vec<TensorId> {
-        self.index.iter().map(|(id, _)| id).collect()
-    }
+fn ids(loader: &Loader) -> Vec<TensorRef> {
+    loader.tensors().map(|(id, _)| id).collect()
+}
 
-    /// The tensors of at most 2 MiB, several of which fit at once in the budget.
-    fn small(&self) -> Vec<TensorId> {
-        self.index
-            .iter()
-            .filter(|(_, t)| t.len.0 <= 2 * MIB)
-            .map(|(id, _)| id)
-            .collect()
-    }
+/// The tensors of at most 2 MiB, several of which fit at once in the budget.
+fn small(loader: &Loader) -> Vec<TensorRef> {
+    loader
+        .tensors()
+        .filter(|(_, t)| t.len.0 <= 2 * MIB)
+        .map(|(id, _)| id)
+        .collect()
+}
 
-    fn matrices(&self) -> Vec<TensorId> {
-        self.index
-            .iter()
-            .filter(|(_, t)| t.len.0 == 2 * MIB)
-            .map(|(id, _)| id)
-            .collect()
-    }
+fn matrices(loader: &Loader) -> Vec<TensorRef> {
+    loader
+        .tensors()
+        .filter(|(_, t)| t.len.0 == 2 * MIB)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+fn named(loader: &Loader, name: &str) -> TensorRef {
+    loader.tensors().find(|(_, t)| t.name == name).unwrap().0
 }
 
 fn resident(loader: &Loader) -> u64 {
@@ -190,7 +199,7 @@ fn open_starts_cold_even_after_an_earlier_loader_warmed_the_file() {
     let fx = Fixture::new();
     {
         let first = fx.open(BUDGET);
-        for id in fx.ids().into_iter().take(10) {
+        for id in ids(&first).into_iter().take(10) {
             drop(first.get(id).unwrap());
         }
         assert!(resident(&first) > 0);
@@ -202,17 +211,21 @@ fn open_starts_cold_even_after_an_earlier_loader_warmed_the_file() {
 fn every_get_returns_the_files_bytes_and_leaves_ram_under_budget() {
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
-    let ids = fx.ids();
-    let mut order: Vec<TensorId> = ids.iter().chain(ids.iter().rev()).copied().collect();
+    let ids = ids(&loader);
+    let mut order: Vec<TensorRef> = ids.iter().chain(ids.iter().rev()).copied().collect();
     let mut rng = 7;
     order.extend((0..60).map(|_| ids[xorshift(&mut rng) as usize % ids.len()]));
     let mut max = 0;
     for id in order {
         let guard = loader.get(id).unwrap();
-        assert_eq!(&guard[..], fx.expected(id), "tensor {}", id.0);
+        assert_eq!(&guard[..], fx.expected(id), "tensor {}", id.id().0);
         let ram = resident(&loader);
         max = max.max(ram);
-        assert!(ram <= BUDGET + SLACK, "{ram} in RAM after get {}", id.0);
+        assert!(
+            ram <= BUDGET + SLACK,
+            "{ram} in RAM after get {}",
+            id.id().0
+        );
         let usage = loader.usage();
         assert!(usage.charged <= BUDGET && usage.pinned <= usage.charged);
     }
@@ -234,10 +247,10 @@ fn a_shrink_to_4_mib_leaves_at_most_4_mib_in_ram_once_guards_drop() {
     let loader = fx.open(BUDGET);
     // Fill the budget, keeping two matrices pinned.
     let mut held = Vec::new();
-    for id in fx.matrices().into_iter().take(7) {
+    for id in matrices(&loader).into_iter().take(7) {
         let guard = loader.get(id).unwrap();
         if held.len() < 2 {
-            held.push(guard);
+            held.push((id, guard));
         }
     }
     assert!(resident(&loader) > 8 * MIB);
@@ -247,8 +260,8 @@ fn a_shrink_to_4_mib_leaves_at_most_4_mib_in_ram_once_guards_drop() {
     assert!(resize.met_deadline);
     assert_eq!(resize.charged_after.0, 4 * MIB + resize.still_pinned.0);
     assert!(resident(&loader) <= 4 * MIB + resize.still_pinned.0 + SLACK);
-    for g in &held {
-        assert_eq!(&g[..], fx.expected(g.id()), "pinned bytes survive a shrink");
+    for (id, g) in &held {
+        assert_eq!(&g[..], fx.expected(*id), "pinned bytes survive a shrink");
     }
 
     held.clear();
@@ -262,7 +275,7 @@ fn a_shrink_to_4_mib_leaves_at_most_4_mib_in_ram_once_guards_drop() {
 
     // Growing again serves tensors over the larger budget.
     loader.set_budget(Budget(Bytes(BUDGET)), in_5s).unwrap();
-    for id in fx.small() {
+    for id in small(&loader) {
         assert_eq!(&loader.get(id).unwrap()[..], fx.expected(id));
     }
     assert!(resident(&loader) <= BUDGET + SLACK);
@@ -272,7 +285,7 @@ fn a_shrink_to_4_mib_leaves_at_most_4_mib_in_ram_once_guards_drop() {
 fn a_shrink_that_misses_its_deadline_says_so() {
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
-    for id in fx.small().into_iter().take(10) {
+    for id in small(&loader).into_iter().take(10) {
         drop(loader.get(id).unwrap());
     }
     let resize = loader
@@ -287,14 +300,14 @@ fn a_shrink_that_misses_its_deadline_says_so() {
 fn a_tensor_over_the_budget_is_too_large() {
     let fx = Fixture::new();
     let loader = fx.open(4 * MIB);
-    let embd = fx.index.by_name("token_embd.weight").unwrap();
+    let embd = named(&loader, "token_embd.weight");
     match loader.get(embd) {
         Err(LoadError::TooLarge {
             tensor,
             len,
             budget,
         }) => {
-            assert_eq!(tensor, embd);
+            assert_eq!(tensor, embd.id());
             assert!(len.0 >= 8 * MIB);
             assert_eq!(budget.0, 4 * MIB);
         }
@@ -304,32 +317,38 @@ fn a_tensor_over_the_budget_is_too_large() {
 }
 
 #[test]
-fn an_id_past_the_models_tensors_is_unknown_and_the_loader_keeps_serving() {
-    let fx = Fixture::new();
-    let loader = fx.open(BUDGET);
-    let past = TensorId(fx.index.len() as u32);
-    for id in [past, TensorId(u32::MAX)] {
-        match loader.get(id) {
+fn an_id_from_another_loader_is_unknown_and_the_loader_keeps_serving() {
+    let (fx, other) = (Fixture::new(), Fixture::build(2, 0x2545_f491_4f6c_dd1d));
+    let (first, second) = (fx.open(BUDGET), other.open(BUDGET));
+    let (theirs, ours) = (ids(&first), ids(&second));
+    let (in_range, past) = (theirs[1], theirs[theirs.len() - 1]);
+    assert!(in_range.id().index() < ours.len() && past.id().index() >= ours.len());
+    for id in [in_range, past] {
+        match second.get(id) {
             Err(LoadError::UnknownTensor(tensor)) => assert_eq!(tensor, id),
-            other => panic!("{:?}", other.map(|g| g.len())),
+            other => panic!("{:?}", other.map(|g| g[..16].to_vec())),
         }
         assert!(matches!(
-            loader.prefetch(id),
+            second.prefetch(id),
             Err(LoadError::UnknownTensor(tensor)) if tensor == id
         ));
-        assert!(!loader.is_resident(id));
     }
-    assert_eq!(loader.usage().charged, 0, "a refusal charges nothing");
-    let id = fx.small()[0];
-    assert_eq!(&loader.get(id).unwrap()[..], fx.expected(id));
-    assert!(loader.is_resident(id));
+    assert_eq!(second.usage().charged, 0, "a refusal charges nothing");
+    let own = ours[1];
+    assert_eq!(&second.get(own).unwrap()[..], other.expected(own));
+    assert!(second.is_resident(own));
+    assert!(
+        !second.is_resident(in_range),
+        "the other model's id at a resident position"
+    );
+    assert!(!second.is_resident(past));
 }
 
 #[test]
 fn pinned_tensors_refuse_a_get_instead_of_overshooting() {
     let fx = Fixture::new();
     let loader = fx.open(6 * MIB + MIB / 2);
-    let matrices = fx.matrices();
+    let matrices = matrices(&loader);
     let held: Vec<_> = matrices[..3]
         .iter()
         .map(|&id| loader.get(id).unwrap())
@@ -357,7 +376,7 @@ fn a_prefetch_warms_without_pinning_and_the_get_after_it_hits() {
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
     loader.record(TraceSink::new());
-    let id = fx.small()[2];
+    let id = small(&loader)[2];
     loader.prefetch(id).unwrap();
     let usage = loader.usage();
     assert!(usage.charged > 0 && usage.pinned == 0, "{usage:?}");
@@ -371,14 +390,14 @@ fn a_prefetch_warms_without_pinning_and_the_get_after_it_hits() {
 fn audit_finds_pages_the_kernel_took_and_the_next_get_reads_them_back() {
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
-    let id = fx.index.by_name("blk.3.attn_q.weight").unwrap();
+    let id = named(&loader, "blk.3.attn_q.weight");
     drop(loader.get(id).unwrap());
     let clean = loader.audit().unwrap();
     assert_eq!(clean.stolen.0, 0);
     assert!(clean.incore.0 >= 2 * MIB && clean.charged.0 >= 2 * MIB);
 
     // Another process, or memory pressure, takes the first MiB of the tensor.
-    let first = (fx.index.get(id).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    let first = (fx.index.get(id.id()).offset / PAGE_SIZE * PAGE_SIZE) as usize;
     loader.map.invalidate(first..first + MIB as usize).unwrap();
     let after = loader.audit().unwrap();
     assert!(after.stolen.0 >= MIB - PAGE_SIZE, "{after:?}");
@@ -400,10 +419,10 @@ fn audit_finds_pages_the_kernel_took_and_the_next_get_reads_them_back() {
 fn a_hit_reads_back_pages_the_kernel_took_with_pread_without_an_audit() {
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
-    let id = fx.index.by_name("blk.3.attn_q.weight").unwrap();
+    let id = named(&loader, "blk.3.attn_q.weight");
     drop(loader.get(id).unwrap());
     // The kernel takes the first MiB of the tensor. No audit runs, so the get itself must notice.
-    let first = (fx.index.get(id).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    let first = (fx.index.get(id.id()).offset / PAGE_SIZE * PAGE_SIZE) as usize;
     loader.map.invalidate(first..first + MIB as usize).unwrap();
 
     let _alone = FAULT_COUNTING
@@ -447,9 +466,9 @@ fn a_hit_on_a_large_tensor_finds_a_dense_steal_and_reads_every_stolen_page_back(
     // pages, or only the first, misses it.
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
-    let id = fx.index.by_name("token_embd.weight").unwrap();
+    let id = named(&loader, "token_embd.weight");
     drop(loader.get(id).unwrap());
-    let t = fx.index.get(id);
+    let t = fx.index.get(id.id());
     let first = t.offset / PAGE_SIZE * PAGE_SIZE;
     let mut taken = 0;
     for page in (first + PAGE_SIZE..t.offset + t.len.0).step_by(2 * PAGE_SIZE as usize) {
@@ -478,9 +497,9 @@ fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
     // faults. B must instead wait for A's read.
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
-    let id = fx.index.by_name("blk.3.attn_q.weight").unwrap();
+    let id = named(&loader, "blk.3.attn_q.weight");
     drop(loader.get(id).unwrap());
-    let first = (fx.index.get(id).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    let first = (fx.index.get(id.id()).offset / PAGE_SIZE * PAGE_SIZE) as usize;
     loader.map.invalidate(first..first + MIB as usize).unwrap();
     assert!(loader.audit().unwrap().stolen.0 >= MIB - PAGE_SIZE);
 
@@ -493,7 +512,7 @@ fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
         else {
             panic!("the tensor is resident and the get takes its stolen pages");
         };
-        let guard = loader.guard(id);
+        let guard = loader.guard(id.id());
         scope.spawn(move || {
             let _guard = loader.get(id).unwrap();
             // Probe before reading any bytes: a read through the mapping would fault pages in.
@@ -515,9 +534,9 @@ fn a_get_waits_for_the_read_that_puts_back_pages_the_kernel_took() {
 fn a_failed_rewarm_hands_its_pages_back_so_a_later_get_retries_them() {
     let fx = Fixture::new();
     let loader = Arc::new(fx.open(BUDGET));
-    let late = fx.index.by_name("blk.13.ffn_up.weight").unwrap();
+    let late = named(&loader, "blk.13.ffn_up.weight");
     drop(loader.get(late).unwrap());
-    let first = (fx.index.get(late).offset / PAGE_SIZE * PAGE_SIZE) as usize;
+    let first = (fx.index.get(late.id()).offset / PAGE_SIZE * PAGE_SIZE) as usize;
     loader.map.invalidate(first..first + MIB as usize).unwrap();
     assert!(loader.audit().unwrap().stolen.0 >= MIB - PAGE_SIZE);
     // Break the loader's contract on purpose, as `a_failed_read_uncharges_the_tensor_...` does:
@@ -562,7 +581,7 @@ fn the_dontneed_eviction_path_leaves_evicted_pages_in_ram() {
             },
         );
         let calm = pressure_is_normal();
-        for id in fx.ids() {
+        for id in ids(&loader) {
             drop(loader.get(id).unwrap());
         }
         assert!(loader.usage().charged <= BUDGET);
@@ -588,7 +607,7 @@ fn the_dontneed_eviction_path_leaves_evicted_pages_in_ram() {
 /// Gets `id` through a loader with `warm`, then reads the guard's bytes. Returns the bytes of the
 /// file in RAM before that read, the major faults the read took, and whether pressure stayed
 /// normal throughout.
-fn first_read(fx: &Fixture, id: TensorId, warm: Warm) -> (u64, u64, bool) {
+fn first_read(fx: &Fixture, name: &str, warm: Warm) -> (u64, u64, bool) {
     let loader = fx.open_with(
         BUDGET,
         Paths {
@@ -596,6 +615,7 @@ fn first_read(fx: &Fixture, id: TensorId, warm: Warm) -> (u64, u64, bool) {
             ..Paths::default()
         },
     );
+    let id = named(&loader, name);
     let calm = pressure_is_normal();
     let guard = loader.get(id).unwrap();
     let in_ram = resident(&loader);
@@ -608,13 +628,13 @@ fn first_read(fx: &Fixture, id: TensorId, warm: Warm) -> (u64, u64, bool) {
 #[test]
 fn the_fault_warm_path_reads_nothing_so_the_guards_reads_fault_from_disk() {
     let fx = Fixture::new();
-    let id = fx.matrices()[4];
-    let len = fx.index.get(id).len.0;
+    let name = "blk.2.attn_q.weight";
+    let len = fx.index.get(fx.index.by_name(name).unwrap()).len.0;
     let _alone = FAULT_COUNTING
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let (pread_in_ram, pread_faults, pread_calm) = first_read(&fx, id, Warm::Pread);
-    let (fault_in_ram, fault_faults, fault_calm) = first_read(&fx, id, Warm::Fault);
+    let (pread_in_ram, pread_faults, pread_calm) = first_read(&fx, name, Warm::Pread);
+    let (fault_in_ram, fault_faults, fault_calm) = first_read(&fx, name, Warm::Fault);
 
     // Nothing but a read can bring the pages in, so this holds at any pressure.
     assert!(
@@ -641,7 +661,7 @@ fn the_trace_goes_to_a_file_as_fixed_records() {
     let loader = fx.open(BUDGET);
     let file = TempFile::with_bytes(&[]).unwrap();
     loader.record(TraceSink::to_file(file.path()).unwrap());
-    let ids = fx.ids();
+    let ids = ids(&loader);
     for &id in &ids[..5] {
         drop(loader.get(id).unwrap());
     }
@@ -669,7 +689,7 @@ fn open_reports_a_missing_file_and_a_bad_header() {
 fn audit_reports_a_truncated_file() {
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
-    let id = fx.small()[0];
+    let id = small(&loader)[0];
     drop(loader.get(id).unwrap());
     assert!(loader.audit().is_ok());
     // Nothing reads through the mapping after this: a read past the new end would raise SIGBUS.
@@ -687,7 +707,7 @@ fn audit_reports_a_truncated_file() {
 fn a_guards_pread_returns_the_files_bytes_and_fails_once_the_file_is_cut() {
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
-    let id = fx.index.by_name("blk.0.attn_q.weight").unwrap();
+    let id = named(&loader, "blk.0.attn_q.weight");
     let guard = loader.get(id).unwrap();
     // A buffer that does not divide the tensor, so the last chunk is short.
     let mut buf = vec![0u8; 3 * PAGE_SIZE as usize + 1];
@@ -715,7 +735,7 @@ fn hammer(
     fx: &Arc<Fixture>,
     loader: &Arc<Loader>,
     gate: &Gate,
-    ids: &[TensorId],
+    ids: &[TensorRef],
     workers: u64,
     gets: usize,
 ) -> Vec<thread::JoinHandle<()>> {
@@ -757,7 +777,7 @@ fn concurrent_gets_keep_every_byte_right_and_ram_under_budget() {
     let loader = Arc::new(fx.open(BUDGET));
     let (gate, stop) = (Gate::default(), Arc::new(AtomicBool::new(false)));
     let sampler = sample_resident(&loader, &gate, &stop);
-    let workers = hammer(&fx, &loader, &gate, &fx.small(), 4, 150);
+    let workers = hammer(&fx, &loader, &gate, &small(&loader), 4, 150);
     within(Duration::from_secs(120), move || {
         for w in workers {
             w.join().unwrap();
@@ -777,7 +797,7 @@ fn a_get_of_a_tensor_whose_eviction_is_in_flight_waits_for_it() {
     // as stolen. B must instead wait for A.
     let fx = Fixture::new();
     let loader = fx.open(6 * MIB + MIB / 2);
-    let by_name = |b: u32| fx.index.by_name(&format!("blk.{b}.attn_q.weight")).unwrap();
+    let by_name = |b: u32| named(&loader, &format!("blk.{b}.attn_q.weight"));
     let (x, y) = (by_name(0), by_name(12));
     for b in [0, 5, 9] {
         drop(loader.get(by_name(b)).unwrap());
@@ -808,10 +828,10 @@ fn a_get_of_a_tensor_whose_eviction_is_in_flight_waits_for_it() {
 /// A loader with the 8 MiB embedding and three matrices in RAM, unpinned, in a 15 MiB budget. A
 /// `get` of the returned fourth matrix evicts the embedding, the least recently used: 8 MiB leave
 /// the charge and 2 MiB enter it.
-fn loader_where_a_matrix_get_evicts_the_embedding(fx: &Fixture) -> (Loader, TensorId) {
+fn loader_where_a_matrix_get_evicts_the_embedding(fx: &Fixture) -> (Loader, TensorRef) {
     let loader = fx.open(15 * MIB);
-    let embd = fx.index.by_name("token_embd.weight").unwrap();
-    let matrices = fx.matrices();
+    let embd = named(&loader, "token_embd.weight");
+    let matrices = matrices(&loader);
     for id in [embd, matrices[0], matrices[1], matrices[2]] {
         drop(loader.get(id).unwrap());
     }
@@ -878,7 +898,7 @@ fn threads_that_get_the_same_cold_tensor_wait_and_it_is_read_once() {
     let fx = Fixture::new();
     let loader = Arc::new(fx.open(BUDGET));
     loader.record(TraceSink::new());
-    let embd = fx.index.by_name("token_embd.weight").unwrap();
+    let embd = named(&loader, "token_embd.weight");
     let barrier = Arc::new(Barrier::new(6));
     let threads: Vec<_> = (0..6)
         .map(|_| {
@@ -910,7 +930,7 @@ fn gets_racing_a_changing_budget_never_pass_the_largest_budget() {
     let loader = Arc::new(fx.open(BUDGET));
     let (gate, stop) = (Gate::default(), Arc::new(AtomicBool::new(false)));
     let sampler = sample_resident(&loader, &gate, &stop);
-    let workers = hammer(&fx, &loader, &gate, &fx.small(), 3, 120);
+    let workers = hammer(&fx, &loader, &gate, &small(&loader), 3, 120);
     let resizer = {
         let (loader, gate) = (Arc::clone(&loader), Arc::clone(&gate));
         thread::spawn(move || {
@@ -940,8 +960,8 @@ fn gets_racing_a_changing_budget_never_pass_the_largest_budget() {
 fn a_failed_read_uncharges_the_tensor_so_nothing_waits_on_it_forever() {
     let fx = Fixture::new();
     let loader = fx.open(BUDGET);
-    let early = fx.index.by_name("blk.0.attn_q.weight").unwrap();
-    let late = fx.index.by_name("blk.13.ffn_up.weight").unwrap();
+    let early = named(&loader, "blk.0.attn_q.weight");
+    let late = named(&loader, "blk.13.ffn_up.weight");
     drop(loader.get(early).unwrap());
     // Break the loader's contract on purpose: cut the file under it, so a `pread` of the cut part
     // fails. Nothing reads the cut part through the mapping.

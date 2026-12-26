@@ -252,7 +252,7 @@ mod tests {
         let loader =
             unsafe { Loader::open_with(file.path(), Budget(BUDGET), Box::new(Lru::new()), paths) }
                 .unwrap();
-        let ids: Vec<_> = loader.index().iter().map(|(id, _)| id).take(6).collect();
+        let ids: Vec<_> = loader.tensors().map(|(id, _)| id).take(6).collect();
         with_worker(
             |stop| {
                 while !stop.load(Ordering::Relaxed) {
