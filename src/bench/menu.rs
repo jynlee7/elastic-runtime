@@ -540,9 +540,10 @@ fn fields(
     ]
 }
 
-/// A quit is shown when `games` empties and the budget grew back for it.
+/// A quit is shown when Chess leaves `games`. The grow back is not part of it: the runtime holds
+/// that grow while pressure is critical or still in its grace.
 fn shows_quit(s: &State) -> bool {
-    s.games.is_empty() && s.cause() == Some("games_quit")
+    !s.games.iter().any(|g| g == "Chess")
 }
 
 /// The grow after `quit`, read after the whole run. `None` when the quit was never shown.
