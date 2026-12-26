@@ -93,11 +93,13 @@ impl Warmer {
         }
     }
 
-    /// Prefetches tensors in file order for each generation received, until the ledger is full or
-    /// the generation changes. Returns when the sender is dropped.
+    /// Prefetches the [`hot_set`] of the budget for each generation received, until the ledger is
+    /// full or the generation changes. Returns when the sender is dropped. The set fits the budget
+    /// whole, so no prefetch evicts a tensor of it. Warming past it would evict one the hold client
+    /// is about to `get`, and fail that `get` while the warm holds its room (#156).
     pub fn run(&self, loader: &Loader, requests: &Receiver<u64>) {
         while let Ok(generation) = requests.recv() {
-            for (id, _) in loader.tensors() {
+            for id in hot_set(loader.tensors(), loader.usage().budget) {
                 let usage = loader.usage();
                 if self.generation.load(Relaxed) != generation || usage.charged >= usage.budget {
                     break;
