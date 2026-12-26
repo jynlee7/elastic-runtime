@@ -3,8 +3,10 @@
 
 use std::{
     collections::HashMap,
+    fmt::Display,
     hash::{DefaultHasher, Hasher},
     sync::{
+        OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         mpsc::{Receiver, RecvTimeoutError, Sender},
     },
@@ -12,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::events::HoldStats;
+use super::events::{HoldError, HoldStats, HoldStep};
 use crate::{
     loader::{LoadError, Loader, TensorRef, hot_set},
     stats::Bytes,
@@ -118,6 +120,7 @@ pub struct HoldCounters {
     get_errors: AtomicU64,
     too_large_after_shrink: AtomicU64,
     reread: AtomicU64,
+    first_error: OnceLock<HoldError>,
 }
 
 impl HoldCounters {
@@ -130,7 +133,18 @@ impl HoldCounters {
             get_errors: self.get_errors.load(Relaxed),
             too_large_after_shrink: self.too_large_after_shrink.load(Relaxed),
             reread: Bytes(self.reread.load(Relaxed)),
+            first_error: self.first_error.get().cloned(),
         }
+    }
+
+    /// Counts a failure in `get_errors`, and keeps it if it is the first.
+    fn fail(&self, loader: &Loader, id: TensorRef, step: HoldStep, error: impl Display) {
+        self.get_errors.fetch_add(1, Relaxed);
+        self.first_error.get_or_init(|| HoldError {
+            tensor: loader.index().get(id.id()).name.clone(),
+            step,
+            error: error.to_string(),
+        });
     }
 
     /// Each pass reads the [`hot_set`] of the budget as it is now, and checks each tensor's bytes
@@ -155,8 +169,9 @@ impl HoldCounters {
                         continue;
                     }
                     Err(error) => {
-                        self.get_errors.fetch_add(1, Relaxed);
-                        if matches!(error, LoadError::Pinned { .. }) {
+                        let pinned = matches!(error, LoadError::Pinned { .. });
+                        self.fail(loader, id, HoldStep::Get, error);
+                        if pinned {
                             // Another reader pins the room this needs, and retrying at once spins.
                             thread::sleep(PINNED_BACKOFF);
                         }
@@ -172,11 +187,8 @@ impl HoldCounters {
                 }
                 let mut hasher = DefaultHasher::new();
                 // A read through the mapping would raise SIGBUS if the file were cut.
-                if guard
-                    .read_chunks(&mut buf, |chunk| hasher.write(chunk))
-                    .is_err()
-                {
-                    self.get_errors.fetch_add(1, Relaxed);
+                if let Err(error) = guard.read_chunks(&mut buf, |chunk| hasher.write(chunk)) {
+                    self.fail(loader, id, HoldStep::Read, error);
                     continue;
                 }
                 let hash = hasher.finish();

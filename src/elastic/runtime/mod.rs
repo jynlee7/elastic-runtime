@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-pub use events::{EventLine, EventLog, HoldStats, ResizeRecord, RuntimeState};
+pub use events::{EventLine, EventLog, HoldError, HoldStats, HoldStep, ResizeRecord, RuntimeState};
 use hold::{HoldCounters, Sampler, Warmer};
 
 use super::{
@@ -276,7 +276,7 @@ impl Control<'_> {
     fn write_hold(&mut self) -> io::Result<()> {
         let hold = self.counters.snapshot();
         if self.options.hold && hold != self.hold {
-            self.log.write(&EventLine::Hold(hold))?;
+            self.log.write(&EventLine::Hold(hold.clone()))?;
             self.hold = hold;
         }
         Ok(())

@@ -78,7 +78,7 @@ pub struct ResizeRecord {
 }
 
 /// The hold client's counters since start.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldStats {
     pub passes: u64,
     pub hits: u64,
@@ -91,6 +91,29 @@ pub struct HoldStats {
     pub too_large_after_shrink: u64,
     /// The size of every tensor whose `get` found it not resident.
     pub reread: Bytes,
+    /// The first failure counted in `get_errors`, or `None` while there is none.
+    #[serde(default)]
+    pub first_error: Option<HoldError>,
+}
+
+/// A failure the hold client counted in `get_errors`: which tensor, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldError {
+    /// The tensor's name in the model file.
+    pub tensor: String,
+    pub step: HoldStep,
+    /// The error as the loader or `pread` reported it, errno included.
+    pub error: String,
+}
+
+/// Where a hold client's tensor failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HoldStep {
+    /// `get` refused or failed.
+    Get,
+    /// `get` succeeded, but reading the bytes failed.
+    Read,
 }
 
 #[derive(Serialize)]

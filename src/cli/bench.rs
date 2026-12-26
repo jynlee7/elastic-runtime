@@ -567,9 +567,12 @@ fn run_resize(args: ResizeArgs) -> Result<(), Box<dyn Error>> {
     let ms = |s: Option<f64>| s.map_or("–".into(), |s| format!("{:.0} ms", s * 1e3));
     let on_run = |r: &resize::Run| {
         let void = r.void.as_deref().map_or(String::new(), |v| format!(", void: {v}"));
-        let hold = r.hold.map_or("no final hold line".into(), |h| {
+        let hold = r.hold.as_ref().map_or("no final hold line".into(), |h| {
+            let first = h.first_error.as_ref().map_or(String::new(), |e| {
+                format!(" (first: {} {:?}: {})", e.tensor, e.step, e.error)
+            });
             format!(
-                "hold {} hits / {} misses / {} MiB reread / {} errors",
+                "hold {} hits / {} misses / {} MiB reread / {} errors{first}",
                 h.hits,
                 h.misses,
                 mib(h.reread),

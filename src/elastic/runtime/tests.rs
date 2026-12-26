@@ -11,7 +11,7 @@ use crate::{
         GgmlType,
         testutil::{GgufBuilder, TempFile},
     },
-    loader::{ledger::PAGE_SIZE, policy::Lru, tensor_pages},
+    loader::{hot_set, ledger::PAGE_SIZE, policy::Lru, tensor_pages},
 };
 
 const MIB: u64 = 1 << 20;
@@ -96,6 +96,54 @@ fn the_hold_client_stops_missing_once_its_set_is_resident() {
         assert_eq!(after.misses, cold, "{after:?}");
         assert!(after.hits > 0, "{after:?}");
     });
+}
+
+/// The warmer fills the budget with the hot set the hold client reads, and evicts none of it to
+/// warm a tensor past it. A tensor warmed past it took the room of one the hold client was about
+/// to `get`, which then failed `Pinned` (#156).
+#[test]
+fn a_warm_job_leaves_the_hot_set_of_the_budget_resident() {
+    let model = model();
+    let loader = open(&model, FLOOR);
+    let warmer = Warmer::default();
+    let (warm, requests) = mpsc::channel();
+    warmer.request(&warm);
+    drop(warm);
+    warmer.run(&loader, &requests);
+
+    let hot = hot_set(loader.tensors(), FLOOR.0);
+    assert!(!hot.is_empty());
+    for (id, t) in loader.tensors() {
+        assert_eq!(loader.is_resident(id), hot.contains(&id), "{}", t.name);
+    }
+}
+
+/// The hold line names the first tensor whose `get` failed, and the error.
+#[test]
+fn the_hold_line_names_the_tensor_whose_get_failed_and_why() {
+    let model = model();
+    // The hot set is the first tensor alone, and a second pinned tensor leaves it no room.
+    let loader = open(&model, FLOOR);
+    let second = loader.tensors().nth(1).unwrap().0;
+    let _pinned = loader.get(second).unwrap();
+
+    let (counters, quit) = (HoldCounters::default(), AtomicBool::new(false));
+    thread::scope(|scope| {
+        let _quit = Stop(&quit);
+        scope.spawn(|| counters.run(&loader, &quit));
+        let start = Instant::now();
+        while counters.snapshot().get_errors == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "no get failed");
+            thread::sleep(Duration::from_millis(1));
+        }
+    });
+
+    let line = serde_json::to_value(EventLine::Hold(counters.snapshot())).unwrap();
+    let first = &line["first_error"];
+    assert_eq!(first["tensor"], "blk.0.w", "{line}");
+    assert_eq!(first["step"], "get", "{line}");
+    let error = first["error"].as_str().unwrap();
+    assert!(error.contains("pinned"), "{error}");
 }
 
 #[test]
