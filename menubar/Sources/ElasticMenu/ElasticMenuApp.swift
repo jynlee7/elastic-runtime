@@ -1,6 +1,22 @@
 import ElasticMenuCore
 import Foundation
+import ServiceManagement
 import SwiftUI
+
+/// `SMAppService.mainApp` behind the protocol the toggle logic is tested against.
+struct MainAppLoginItem: LoginItemService {
+    var status: LoginItemStatus {
+        switch SMAppService.mainApp.status {
+        case .enabled: .enabled
+        case .requiresApproval: .requiresApproval
+        case .notFound: .notFound
+        default: .notRegistered
+        }
+    }
+    func register() throws { try SMAppService.mainApp.register() }
+    func unregister() throws { try SMAppService.mainApp.unregister() }
+    func openSystemSettings() { SMAppService.openSystemSettingsLoginItems() }
+}
 
 /// Holds the latest event. When `ELASTIC_MENU_TRACE` names a file, appends `<seq> <unix
 /// seconds>` for each line applied.
@@ -40,7 +56,16 @@ import SwiftUI
     @StateObject private var model = Model(
         path: CommandLine.arguments.dropFirst().first ?? defaultSocketPath())
 
-    init() { NSApplication.shared.setActivationPolicy(.accessory) }
+    @StateObject private var loginItem: LoginItem
+
+    init() {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        let item = LoginItem(service: MainAppLoginItem())
+        _loginItem = StateObject(wrappedValue: item)
+        NotificationCenter.default.addObserver(
+            forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+        ) { _ in MainActor.assumeIsolated { item.refresh() } }
+    }
 
     var body: some Scene {
         MenuBarExtra {
@@ -68,6 +93,13 @@ import SwiftUI
                 Text("Reconnecting every second")
             }
             Divider()
+            Toggle(
+                LoginItem.title,
+                isOn: Binding(get: { loginItem.isOn }, set: { loginItem.setOn($0) }))
+            if loginItem.needsApproval {
+                Button(LoginItem.approvalTitle) { loginItem.openSystemSettings() }
+            }
+            if let row = loginItem.errorRow { Text(row) }
             Button("Quit") { NSApplication.shared.terminate(nil) }
         } label: {
             if let state = model.state {
