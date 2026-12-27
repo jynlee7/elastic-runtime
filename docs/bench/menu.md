@@ -9,8 +9,9 @@ Stage 5 is done when the menu-bar app shows, within 1 s of a change, the runtime
 Each run starts a fresh `elastic run` (release build, budget 64 MiB, floor 32 MiB, `--grace 0`, `--socket` in a temp dir, `--events`) on a generated model that fits the budget (8 blocks, hidden 1024), and the app (`menubar/make-app.sh`, release build) with `ELASTIC_MENU_TRACE`. It waits for the app's first applied line, then runs four actions 1.5 s apart: `open -a Chess`, pause, resume, and a quit Apple Event.
 
 - **Action time.** When the change happened. Launch uses Chess's process start. Quit uses Chess's `NOTE_EXIT`, from a thread that waits on the exit before the bench sends the quit, so the time is when that thread wakes. It is the quit mark's `at` in the JSON. Pause and resume use the bench's clock just before it writes `{"pause":…}` to its own connection. For launch and quit, the watcher's `at` from the `app` line is kept as `seen_at`. The "from watcher" column is shown time minus `seen_at`, which leaves out the watcher's delay.
-- **Shown time.** The first `state` line at or after `seen_at` in `--events` that reflects the action, matched by content (Chess in `games` with cause `game`; `paused` flipped; empty `games` with cause `games_quit`). The app's first trace entry with `seq` at or above that line's is when the app applied it. Lag is shown time minus action time. Both clocks are wall-clock on this machine.
+- **Shown time.** The first `state` line at or after `seen_at` in `--events` that reflects the action, matched by content (Chess in `games` with cause `game`; `paused` flipped; Chess gone from `games`). The app's first trace entry with `seq` at or above that line's is when the app applied it. Lag is shown time minus action time. Both clocks are wall-clock on this machine.
 - **Per field.** All fields ride on one snapshot line, so a field is shown when its line is. The JSON holds, per action, the first line after it whose `budget`, `cause`, `paused`, `games`, `footprint` or `pressure` differs from the last line before it, and the lag to the app showing it.
+- **Grow after quit.** Not judged. The runtime holds the grow while pressure is critical or in its 60 s grace, so the grow can come late with cause `pressure_eased`, or not within the run. The table reports the grow's lag from the quit, its cause and the pressure on the line that showed the quit, or `held` when the budget had not grown by the end of the run (#122).
 - **Pass.** 5 non-void runs, and the worst lag of each action at most 1000 ms. For launch and quit, the lag includes the watcher's delay.
 
 ## Results (`menu.json`)
@@ -54,7 +55,7 @@ The bench exits non-zero. All 20 action lags are 1501 to 1604 ms. Each is the de
 ## Limits
 
 - The model is small, so a shrink or grow returns in a few milliseconds. The state line is written when `set_budget` returns, so a full-size shrink adds its duration to a launch's lag. Stage 3 measured 78 to 102 ms for a 2.3 GiB shrink and the deadline is 1 s, so this is inferred to stay under the bar for typical sizes and could pass 1 s only at the deadline. This bench does not cover it.
-- `--grace 0` makes the quit's grow immediate, so quit and grow are one action. With the default 10 s grace, the grow comes 10 s after the quit and its lag is the same path.
+- `--grace 0` makes the quit's grow immediate unless pressure holds it, so quit and grow usually come on one line. With the default 10 s grace, the grow comes 10 s after the quit and its lag is the same path.
 - The clicks are not driven. The pause request comes from the bench's socket, not from a click in the menu, because a click needs Accessibility permission. The app's own request path is covered by `swift test` and the design's probes.
 - Screen capture is blocked for this shell, so "shown" means the app applied the line to its model, about one 16 ms frame before the menu redraws.
 
