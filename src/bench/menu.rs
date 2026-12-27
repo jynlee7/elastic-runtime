@@ -91,20 +91,22 @@ pub struct Mark {
     /// Per field: the first line after the action whose value differs from the last line before
     /// it, and the lag until the app showed it. `None` when no line changed that field.
     pub fields: Vec<(&'static str, Option<f64>)>,
-    /// For quit, the budget's grow back after it. The bar does not judge it, because the runtime
-    /// holds the grow while pressure is critical or still in its grace.
-    pub grow: Option<Grow>,
+    /// For launch, the budget's shrink after it; for quit, its grow back. The bar does not judge
+    /// either, because pressure can make the shrink before the launch and hold the grow while it
+    /// is critical or still in its grace.
+    pub resize: Option<Resize>,
 }
 
-/// The first line after a quit whose budget is larger than before it.
+/// The first line after a launch whose budget is smaller than before it, or after a quit whose
+/// budget is larger.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Grow {
-    /// From the quit until the app showed that line. `None` when the budget had not grown by the
-    /// end of the run.
+pub struct Resize {
+    /// From the action until the app showed that line. `None` when the budget had not changed
+    /// that way by the end of the run.
     pub lag: Option<f64>,
-    /// That line's cause: `games_quit`, or `pressure_eased` after a grow held by pressure.
+    /// That line's cause: `game` or `games_quit`, or a pressure cause such as `pressure_eased`.
     pub cause: Option<String>,
-    /// The pressure level on the line that showed the quit.
+    /// The pressure level on the line that showed the action.
     pub pressure: String,
 }
 
@@ -492,9 +494,7 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
         .collect();
     for (mark, end) in marks.iter_mut().zip(ends) {
         mark.fields = fields(&states, &trace_entries, mark.at, end);
-        if mark.action == Action::Quit {
-            mark.grow = grow(&states, &trace_entries, mark);
-        }
+        mark.resize = resize(&states, &trace_entries, mark);
     }
     let changes = |differs: &dyn Fn(&State, &State) -> bool| {
         states.windows(2).filter(|w| differs(&w[0], &w[1])).count()
@@ -540,9 +540,10 @@ fn fields(
     ]
 }
 
-/// A launch is shown when Chess is in `games` and the budget shrank for it.
+/// A launch is shown when Chess joins `games`. The shrink is not part of it: pressure may have
+/// shrunk the budget to the floor already.
 fn shows_launch(s: &State) -> bool {
-    s.games.iter().any(|g| g == "Chess") && s.cause() == Some("game")
+    s.games.iter().any(|g| g == "Chess")
 }
 
 /// A quit is shown when Chess leaves `games`. The grow back is not part of it: the runtime holds
@@ -551,16 +552,22 @@ fn shows_quit(s: &State) -> bool {
     !s.games.iter().any(|g| g == "Chess")
 }
 
-/// The grow after `quit`, read after the whole run. `None` when the quit was never shown.
-fn grow(states: &[State], trace: &[(u64, f64)], quit: &Mark) -> Option<Grow> {
-    let shown = states.iter().find(|s| Some(s.seq) == quit.seq)?;
-    let before = states.iter().rev().find(|s| s.at < quit.at)?.budget;
-    let grew = states
+/// The shrink after a launch or the grow after a quit, read after the whole run. `None` for
+/// pause and resume, and when the action was never shown.
+fn resize(states: &[State], trace: &[(u64, f64)], action: &Mark) -> Option<Resize> {
+    let resized: fn(u64, u64) -> bool = match action.action {
+        Action::Launch => |before, now| now < before,
+        Action::Quit => |before, now| now > before,
+        Action::Pause | Action::Resume => return None,
+    };
+    let shown = states.iter().find(|s| Some(s.seq) == action.seq)?;
+    let before = states.iter().rev().find(|s| s.at < action.at)?.budget;
+    let line = states
         .iter()
-        .find(|s| s.at >= quit.at && s.budget.0 > before.0);
-    Some(Grow {
-        lag: grew.and_then(|g| Some(trace.iter().find(|&&(seq, _)| seq >= g.seq)?.1 - quit.at)),
-        cause: grew.and_then(|g| g.cause()).map(str::to_owned),
+        .find(|s| s.at >= action.at && resized(before.0, s.budget.0));
+    Some(Resize {
+        lag: line.and_then(|l| Some(trace.iter().find(|&&(seq, _)| seq >= l.seq)?.1 - action.at)),
+        cause: line.and_then(|l| l.cause()).map(str::to_owned),
         pressure: shown.pressure.clone(),
     })
 }
@@ -597,7 +604,7 @@ fn mark(
             shown_at: None,
             lag: None,
             fields: Vec::new(),
-            grow: None,
+            resize: None,
         });
     };
     let line = &states[i];
@@ -611,7 +618,7 @@ fn mark(
         shown_at,
         lag: shown_at.map(|t| t - at),
         fields: Vec::new(),
-        grow: None,
+        resize: None,
     })
 }
 
@@ -622,11 +629,11 @@ impl Report {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "| run | launch ms | pause ms | resume ms | quit ms | from watcher ms (launch/quit) | publish ms (launch/pause/resume/quit) | worst apply ms (all lines) | footprint / pressure changes | grow after quit ms (cause, pressure) |\n|---|---|---|---|---|---|---|---|---|---|"
+            "| run | launch ms | pause ms | resume ms | quit ms | from watcher ms (launch/quit) | publish ms (launch/pause/resume/quit) | worst apply ms (all lines) | footprint / pressure changes | shrink after launch ms (cause, pressure) | grow after quit ms (cause, pressure) |\n|---|---|---|---|---|---|---|---|---|---|---|"
         );
         for (i, r) in self.runs.iter().enumerate() {
             if let Some(v) = &r.void {
-                let _ = writeln!(out, "| {} | void: {v} | | | | | | | | |", i + 1);
+                let _ = writeln!(out, "| {} | void: {v} | | | | | | | | | |", i + 1);
                 continue;
             }
             let find = |a| r.marks.iter().find(|m: &&Mark| m.action == a);
@@ -637,21 +644,24 @@ impl Report {
                 .iter()
                 .map(|m| ms(m.line_at.map(|t| t - m.seen_at)))
                 .collect();
-            let grow =
-                find(Action::Quit)
-                    .and_then(|m| m.grow.as_ref())
-                    .map_or("never".to_owned(), |g| match g.lag {
+            // `missing` names a resize that had not come by the end of the run: `none` for a
+            // launch's shrink, `held` for a quit's grow.
+            let resize = |a, missing| {
+                find(a)
+                    .and_then(|m| m.resize.as_ref())
+                    .map_or("never".to_owned(), |r: &Resize| match r.lag {
                         Some(lag) => format!(
                             "{:.0} ({}, {})",
                             lag * 1e3,
-                            g.cause.as_deref().unwrap_or("none"),
-                            g.pressure
+                            r.cause.as_deref().unwrap_or("none"),
+                            r.pressure
                         ),
-                        None => format!("held ({})", g.pressure),
-                    });
+                        None => format!("{missing} ({})", r.pressure),
+                    })
+            };
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} / {} | {} | {} | {} / {} | {grow} |",
+                "| {} | {} | {} | {} | {} | {} / {} | {} | {} | {} / {} | {} | {} |",
                 i + 1,
                 lag(Action::Launch),
                 lag(Action::Pause),
@@ -663,6 +673,8 @@ impl Report {
                 ms(r.apply_lag_max),
                 r.footprint_changes,
                 r.pressure_changes,
+                resize(Action::Launch, "none"),
+                resize(Action::Quit, "held"),
             );
         }
         let _ = writeln!(
@@ -731,12 +743,12 @@ mod tests {
             shown_at: Some(0.001),
             lag: Some(0.001),
             fields: Vec::new(),
-            grow: None,
+            resize: None,
         }
     }
 
-    /// Whether one run passes with `real` in place of its quick mark.
-    fn passes(real: Mark) -> bool {
+    /// One run of quick marks with `real` in place of its own.
+    fn run_with(real: Mark) -> Run {
         let marks = ACTIONS
             .iter()
             .map(|&a| {
@@ -747,7 +759,7 @@ mod tests {
                 }
             })
             .collect();
-        let run = Run {
+        Run {
             void: None,
             marks,
             state_lines: 2,
@@ -755,8 +767,53 @@ mod tests {
             apply_lag_max: None,
             footprint_changes: 0,
             pressure_changes: 0,
+        }
+    }
+
+    /// Whether one run passes with `real` in place of its quick mark.
+    fn passes(real: Mark) -> bool {
+        judge(&[run_with(real)], 1).1
+    }
+
+    #[test]
+    fn the_table_shows_the_launch_shrink_and_its_cause() {
+        let launch = |resize| Mark {
+            resize: Some(resize),
+            ..quick(Action::Launch)
         };
-        judge(&[run], 1).1
+        let runs = vec![
+            run_with(launch(Resize {
+                lag: Some(0.003),
+                cause: Some("game".into()),
+                pressure: "normal".into(),
+            })),
+            run_with(launch(Resize {
+                lag: None,
+                cause: None,
+                pressure: "warn".into(),
+            })),
+        ];
+        let (worst, pass) = judge(&runs, 2);
+        let table = Report {
+            delay_ms: 0,
+            model_mib: 32,
+            runs,
+            worst,
+            pass,
+        }
+        .to_markdown();
+        let row = |n: usize| {
+            table
+                .lines()
+                .find(|l| l.starts_with(&format!("| {n} |")))
+                .unwrap()
+        };
+        assert!(
+            row(1).ends_with("| 3 (game, normal) | never |"),
+            "{}",
+            row(1)
+        );
+        assert!(row(2).ends_with("| none (warn) | never |"), "{}", row(2));
     }
 
     /// Writes `events` and `trace` to temp files that are removed when the guard drops.
@@ -817,6 +874,15 @@ mod tests {
         .unwrap();
         assert_eq!(launch.seq, Some(7));
         assert!((launch.lag.unwrap() - 0.090).abs() < 1e-9);
+        let states = read_events(&events).unwrap().0;
+        assert_eq!(
+            resize(&states, &read_trace(&trace), &launch),
+            Some(Resize {
+                lag: None,
+                cause: None,
+                pressure: "warn".into(),
+            })
+        );
         assert!(passes(launch));
     }
 
@@ -839,8 +905,8 @@ mod tests {
         assert!((quit.lag.unwrap() - 0.010).abs() < 1e-9);
         let states = read_events(&events).unwrap().0;
         assert_eq!(
-            grow(&states, &read_trace(&trace), &quit),
-            Some(Grow {
+            resize(&states, &read_trace(&trace), &quit),
+            Some(Resize {
                 lag: None,
                 cause: None,
                 pressure: "critical".into(),
@@ -857,7 +923,7 @@ mod tests {
             "8 751.49\n9 753.995\n13 755.405\n",
         );
         let quit = mark(Action::Quit, 753.985, 753.99, &events, &trace, shows_quit).unwrap();
-        let grow = grow(&read_events(&events).unwrap().0, &read_trace(&trace), &quit).unwrap();
+        let grow = resize(&read_events(&events).unwrap().0, &read_trace(&trace), &quit).unwrap();
         assert!((grow.lag.unwrap() - 1.42).abs() < 1e-9);
         assert_eq!(grow.cause.as_deref(), Some("pressure_eased"));
         assert_eq!(grow.pressure, "critical");
