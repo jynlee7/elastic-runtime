@@ -92,9 +92,13 @@ pub fn argv0(pid: libc::pid_t) -> io::Result<String> {
 }
 
 /// `argv[0]` in a `KERN_PROCARGS2` buffer: `argc`, then the executable path, NUL-padded, then
-/// `argv`, each string NUL-terminated.
+/// `argv`, each string NUL-terminated, then the environment. `None` when `argc` is 0, where the
+/// string after the path is the environment's first.
 fn argv0_of(buf: &[u8]) -> Option<&[u8]> {
-    let strings = buf.get(size_of::<libc::c_int>()..)?;
+    let (argc, strings) = buf.split_first_chunk()?;
+    if libc::c_int::from_ne_bytes(*argc) == 0 {
+        return None;
+    }
     strings.split(|&b| b == 0).filter(|s| !s.is_empty()).nth(1)
 }
 
