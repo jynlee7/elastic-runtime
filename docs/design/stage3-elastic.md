@@ -242,7 +242,7 @@ socket, stage 5 ── Pause ─────┘                               �
 ```
 
 - **Control thread.** It runs `recv_timeout` until the controller's `wake_at` and calls `Controller::step`. On a `resize`, it calls `loader.set_budget(target.budget, target.deadline)` on the same thread. A 4 GiB shrink takes about 300 ms, and inputs queue meanwhile. Nothing else calls `set_budget`, so resizes never overlap. Before a shrink, it increments the warm generation, so the warmer stops at its next tensor. After a grow, it sends `Warm` to the warmer.
-- **Warmer thread.** It calls `Loader::prefetch` on tensors in file order until `charged` reaches the budget or the generation changes. `prefetch` already skips while an invalidation is in flight. The warmer also fills the budget at startup.
+- **Warmer thread.** It calls `Loader::prefetch` on the tensors in file order that fit the budget, the hold client's set, until `charged` reaches the budget or the generation changes. That set fits whole, so no prefetch evicts a tensor of it to warm one past it (#156). `prefetch` already skips while an invalidation is in flight. The warmer also fills the budget at startup.
 - **Hold client thread** (with `--hold` only). Each pass reads `loader.usage().budget`, takes the tensors in file order that fit that budget, calls `get` on each, and checks the bytes against a hash computed when the tensor was first read. After the shrink the hot set fits the floor, so the client keeps running without fighting the game. It counts hits, misses, hash mismatches, and `get` errors.
 - **Pressure.** `pressure::subscribe` gains a `subscribe_with(f)` form that calls `f` on the dispatch queue, so it can send into the same channel. The watcher's `on_change` does the same. One channel and one consumer serialize all inputs, and the controller needs no lock.
 
@@ -305,7 +305,7 @@ pub enum EventLine {
 	Hold(HoldStats),
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct HoldStats {
 	pub passes: u64,
 	pub hits: u64,
@@ -319,6 +319,9 @@ pub struct HoldStats {
 	/// floor is at least the largest tensor, so this must stay 0.
 	pub too_large_after_shrink: u64,
 	pub reread: Bytes,
+	/// The first failure counted in `get_errors`: the tensor's name, `get` or `read`, and the
+	/// error, errno included.
+	pub first_error: Option<HoldError>,
 }
 ```
 

@@ -890,7 +890,7 @@ pub fn judge(runs: &[Run], grace: Duration) -> (Vec<Criterion>, Verdict) {
     let broken = runs
         .iter()
         .filter(|r| {
-            r.hold.is_some_and(|h| {
+            r.hold.as_ref().is_some_and(|h| {
                 h.hash_mismatches > 0 || h.get_errors > 0 || h.too_large_after_shrink > 0
             })
         })
@@ -968,13 +968,15 @@ impl Report {
                 (Arm::Shrink, _) => "main (repeat)",
             };
             let (hold, too_large, errors) =
-                r.hold.map_or(("–".into(), "–".into(), "–".into()), |h| {
-                    (
-                        format!("{} / {} / {:.0}", h.hits, h.misses, mib(h.reread)),
-                        h.too_large_after_shrink.to_string(),
-                        (h.hash_mismatches + h.get_errors).to_string(),
-                    )
-                });
+                r.hold
+                    .as_ref()
+                    .map_or(("–".into(), "–".into(), "–".into()), |h| {
+                        (
+                            format!("{} / {} / {:.0}", h.hits, h.misses, mib(h.reread)),
+                            h.too_large_after_shrink.to_string(),
+                            (h.hash_mismatches + h.get_errors).to_string(),
+                        )
+                    });
             let tail = format!(
                 "{hold} | {too_large} | {errors} | {} | {} |",
                 r.missing.join(", "),
