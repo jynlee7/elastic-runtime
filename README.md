@@ -24,7 +24,7 @@ The binary is a thin CLI over the `elastic` library. Memory readings live in `sr
 
 To add a subcommand, create `src/cli/<name>.rs` with a `pub struct Args` (clap) and `pub fn run(Args)`, then add one line to the `subcommands!` list in `src/cli/mod.rs`.
 
-`is_game` comes from the app's `LSApplicationCategoryType` (`public.app-category.games` or any `*-games`). Many Steam and Windows-port games declare none and read `false`; library callers can add their bundle ids to `launches::GameRules::extra` to mark them as games.
+`is_game` comes from the app's `LSApplicationCategoryType` (`public.app-category.games` or any `*-games`). Many Steam and Windows-port games declare none and read `false`; library callers can add their bundle ids to `launches::GameRules::extra` to mark them as games. A Windows program run by Wine (CrossOver, Whisky, Game Porting Toolkit) has no bundle: it is reported by its `.exe` path with `is_game: true`, and Wine's own programs under `C:\windows\` are not reported.
 
 To replace a model file while `elastic load` or `elastic run` has it open, write the new file next to it and `mv` it over the old path. Do not copy over the file in place (`cp new.gguf model.gguf`, an in-place re-download, anything that opens it with `O_TRUNC`). The loader reads the file through a shared mapping, so a truncation kills the process with SIGBUS and a rewrite changes bytes it already handed out.
 
