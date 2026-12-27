@@ -511,14 +511,16 @@ fn app(pid: libc::pid_t, exe: &Path, rules: &GameRules) -> Option<App> {
 /// The app a Windows program at `image` under Wine is, named for its `.exe` and keyed by `image`,
 /// so its processes are one launch. For a program another Windows program starts, Wine writes its
 /// Windows path (`C:\Games\Game.exe`); for the program a shell command names, the path as typed,
-/// which can be a Unix one. `None` for Wine's own programs: those under `C:\windows\`, and
-/// `start.exe`, which runs a command such as `wine cmd`. A Windows program on a Mac is almost
-/// always a game, and one that is not still claims memory the runtime wants back, so every other
-/// one is a game.
+/// which can be a Unix one. `None` for Wine's own programs: those under `C:\windows\` or, by
+/// Unix path, under a prefix's `drive_c/windows/`, and `start.exe`, which runs a command such as
+/// `wine cmd`. A Windows program on a Mac is almost always a game, and one that is not still
+/// claims memory the runtime wants back, so every other one is a game.
 fn windows_app(pid: libc::pid_t, image: &str) -> Option<App> {
     let file = image.rsplit(['/', '\\']).next()?;
     let (stem, ext) = file.rsplit_once('.')?;
-    let own = image.to_ascii_lowercase().starts_with(r"c:\windows\")
+    let lower = image.to_ascii_lowercase();
+    let own = lower.starts_with(r"c:\windows\")
+        || lower.contains("/drive_c/windows/")
         || stem.eq_ignore_ascii_case("start");
     if stem.is_empty() || !ext.eq_ignore_ascii_case("exe") || own {
         return None;
@@ -1420,6 +1422,19 @@ mod tests {
             [("quit", 11, String::new())]
         );
         assert_eq!(scans.lookups, 0);
+    }
+
+    #[test]
+    fn a_wine_system_program_started_by_its_unix_path_is_no_launch() {
+        let mut scans = Scans::new();
+        scans.at(0, &[]);
+        let wine = [8, 9].map(|pid| (pid, Some(WINE)));
+        scans.argv0 = vec![
+            (8, "/Users/me/.wine/drive_c/windows/system32/notepad.exe"),
+            (9, "/Users/me/.wine/Drive_C/Windows/explorer.exe"),
+        ];
+        assert_eq!(scans.at(100, &wine), []);
+        assert_eq!(scans.at(5000, &wine), []);
     }
 
     #[test]
