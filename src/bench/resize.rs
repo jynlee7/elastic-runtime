@@ -5,7 +5,9 @@
 //!
 //! The bench learns what the runtime saw and did only from its `--events` file. Every time in
 //! this module is wall-clock unix seconds, the clock of that file and of the kernel's process
-//! start time. Section 4 of `docs/design/stage3-elastic.md` defines each mark and criterion.
+//! start time. The bench's own limits and samples run on `Instant`, which stops while the Mac
+//! sleeps, so a run whose two clocks disagree is void. Section 4 of
+//! `docs/design/stage3-elastic.md` defines each mark and criterion.
 
 use std::{
     collections::HashSet,
@@ -50,6 +52,8 @@ const WINDOW_LIMIT: Duration = Duration::from_secs(20);
 const QUIT_LIMIT: Duration = Duration::from_secs(5);
 const STOP_LIMIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
+/// A run voids when its wall-clock span and its monotonic span differ by more than this.
+const MAX_CLOCK_GAP: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -299,6 +303,7 @@ fn run_one(
         (None, Ok(Vec::new()))
     };
     let t_stop = unix(SystemTime::now());
+    let clock_gap = clock_gap(t_stop - start_unix, start.elapsed().as_secs_f64());
     let exited_cleanly = runtime.stop()?;
     let log = Events::read(&events)?;
     let _ = fs::remove_file(&events);
@@ -313,6 +318,11 @@ fn run_one(
         )
     });
     let measured = match marks {
+        // The marks span the sleep, so none of them measured the run.
+        Some(Ok(_)) if clock_gap.is_some() => {
+            void = clock_gap;
+            None
+        }
         Some(Ok(mut m)) => {
             finish(&mut m, &samples, start_unix, t_stop, &log);
             if m.idle_drift > MAX_IDLE_DRIFT {
@@ -515,6 +525,19 @@ fn finish(m: &mut Measured, samples: &[Sample], start_unix: f64, t_stop: f64, lo
 
 fn resident_bytes(map: &FileMap) -> io::Result<Bytes> {
     Ok(Bytes((map.resident_pages()? * page_size()) as u64))
+}
+
+/// Why a run that spanned `wall` seconds of wall clock and `monotonic` seconds of [`Instant`] is
+/// void, or `None` when the two agree. `Instant` stops while the Mac sleeps and the wall clock
+/// does not, so after a sleep the marks hold the sleep and the bench's limits never expired.
+fn clock_gap(wall: f64, monotonic: f64) -> Option<String> {
+    let gap = wall - monotonic;
+    (gap.abs() > MAX_CLOCK_GAP.as_secs_f64()).then(|| {
+        format!(
+            "the wall clock moved {gap:.0} s against the monotonic clock: the system slept or \
+             its clock was set"
+        )
+    })
 }
 
 pub(super) fn unix(t: SystemTime) -> f64 {
@@ -1265,6 +1288,24 @@ mod tests {
         let mut runs = session([300, 700, 1100, 400, 1000], [0; 5]);
         runs[3].measured.as_mut().unwrap().t_window = 100.4;
         assert_eq!(verdict_of(&runs), Verdict::Fail);
+    }
+
+    /// #168: a main run printed "shrunk before window by 991750 ms". The lid was shut, and the
+    /// Mac slept about 16 minutes at a time between the shrink and the first window. The
+    /// wall-clock marks counted the sleep and the bench's `Instant` limits did not.
+    #[test]
+    fn a_run_the_system_slept_through_is_void() {
+        let void = clock_gap(68.0 + 976.0, 68.0).expect("a 976 s sleep voids the run");
+        assert!(void.contains("976 s"), "{void}");
+        assert!(
+            clock_gap(60.0, 68.0).is_some(),
+            "a clock set back voids it too"
+        );
+        assert_eq!(
+            clock_gap(68.02, 68.0),
+            None,
+            "drift under a second does not"
+        );
     }
 
     #[test]
