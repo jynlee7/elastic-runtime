@@ -440,7 +440,7 @@ fn run_one(config: &Config, model: &Path, n: usize) -> io::Result<Run> {
         t_launch,
         &events,
         &trace,
-        |s| s.games.iter().any(|g| g == "Chess") && s.cause() == Some("game"),
+        shows_launch,
     )?);
     thread::sleep(SETTLE);
 
@@ -538,6 +538,11 @@ fn fields(
         ("footprint", after(&|s| s.footprint != base.footprint)),
         ("pressure", after(&|s| s.pressure != base.pressure)),
     ]
+}
+
+/// A launch is shown when Chess is in `games` and the budget shrank for it.
+fn shows_launch(s: &State) -> bool {
+    s.games.iter().any(|g| g == "Chess") && s.cause() == Some("game")
 }
 
 /// A quit is shown when Chess leaves `games`. The grow back is not part of it: the runtime holds
@@ -783,16 +788,36 @@ mod tests {
             ],
             "1 99.001\n2 105.01\n",
         );
-        let launch = |at| {
-            mark(Action::Launch, at, 105.0, &events, &trace, |s| {
-                s.games.iter().any(|g| g == "Chess") && s.cause() == Some("game")
-            })
-            .unwrap()
-        };
+        let launch = |at| mark(Action::Launch, at, 105.0, &events, &trace, shows_launch).unwrap();
         let late = launch(100.0);
         assert!((late.lag.unwrap() - 5.01).abs() < 1e-9);
         assert!(!passes(late));
         assert!(passes(launch(105.0)));
+    }
+
+    /// Lines `elastic run --grace 0` wrote when pressure went critical, then warn, before Chess
+    /// launched: the budget is already at the floor, so Chess joins `games` with no shrink and the
+    /// cause stays `pressure`.
+    const SHRUNK: [&str; 2] = [
+        r#"{"line":"state","seq":6,"at":965.280,"budget":33554432,"paused":false,"games":[],"footprint":6635904,"pressure":"warn","last_resize":{"cause":{"kind":"pressure"}}}"#,
+        r#"{"line":"state","seq":7,"at":965.783,"budget":33554432,"paused":false,"games":["Chess"],"footprint":6635904,"pressure":"warn","last_resize":{"cause":{"kind":"pressure"}}}"#,
+    ];
+
+    #[test]
+    fn a_launch_whose_shrink_pressure_already_made_passes() {
+        let (events, trace, _cleanup) = files("shrunk", &SHRUNK, "6 965.281\n7 965.79\n");
+        let launch = mark(
+            Action::Launch,
+            965.7,
+            965.782,
+            &events,
+            &trace,
+            shows_launch,
+        )
+        .unwrap();
+        assert_eq!(launch.seq, Some(7));
+        assert!((launch.lag.unwrap() - 0.090).abs() < 1e-9);
+        assert!(passes(launch));
     }
 
     /// Lines `elastic run --grace 0` wrote when pressure went critical under Chess and stayed
