@@ -1423,6 +1423,19 @@ mod tests {
     }
 
     #[test]
+    fn a_wine_system_program_started_by_its_unix_path_is_no_launch() {
+        let mut scans = Scans::new();
+        scans.at(0, &[]);
+        let wine = [8, 9].map(|pid| (pid, Some(WINE)));
+        scans.argv0 = vec![
+            (8, "/Users/me/.wine/drive_c/windows/system32/notepad.exe"),
+            (9, "/Users/me/.wine/Drive_C/Windows/explorer.exe"),
+        ];
+        assert_eq!(scans.at(100, &wine), []);
+        assert_eq!(scans.at(5000, &wine), []);
+    }
+
+    #[test]
     fn extra_bundle_ids_make_a_game() {
         let exe = Path::new(CALCULATOR);
         assert!(!app(1, exe, &GameRules::default()).unwrap().is_game);

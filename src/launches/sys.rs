@@ -87,13 +87,15 @@ pub fn argv0(pid: libc::pid_t) -> io::Result<String> {
         return Err(io::Error::last_os_error());
     }
     buf.truncate(len);
-    // `argc`, then the executable path, NUL-padded, then `argv`, each string NUL-terminated.
-    let strings = buf.get(size_of::<libc::c_int>()..).unwrap_or_default();
-    let mut fields = strings.split(|&b| b == 0).filter(|s| !s.is_empty());
-    let argv0 = fields
-        .nth(1)
-        .ok_or_else(|| io::Error::other("no argv[0]"))?;
+    let argv0 = argv0_of(&buf).ok_or_else(|| io::Error::other("no argv[0]"))?;
     Ok(String::from_utf8_lossy(argv0).into_owned())
+}
+
+/// `argv[0]` in a `KERN_PROCARGS2` buffer: `argc`, then the executable path, NUL-padded, then
+/// `argv`, each string NUL-terminated.
+fn argv0_of(buf: &[u8]) -> Option<&[u8]> {
+    let strings = buf.get(size_of::<libc::c_int>()..)?;
+    strings.split(|&b| b == 0).filter(|s| !s.is_empty()).nth(1)
 }
 
 #[link(name = "AppKit", kind = "framework")]
@@ -163,5 +165,34 @@ pub fn registration(pid: libc::pid_t) -> Registration {
         };
         objc_autoreleasePoolPop(pool);
         registration
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::argv0_of;
+
+    fn procargs(argc: libc::c_int, strings: &[&str]) -> Vec<u8> {
+        let mut buf = argc.to_ne_bytes().to_vec();
+        for s in strings {
+            buf.extend_from_slice(s.as_bytes());
+            buf.push(0);
+        }
+        buf
+    }
+
+    #[test]
+    fn argv0_is_the_first_argument_after_the_padded_executable_path() {
+        let buf = procargs(
+            2,
+            &["/bin/wine", "", "", r"C:\Games\Game.exe", "-x", "HOME=/u"],
+        );
+        assert_eq!(argv0_of(&buf), Some(&br"C:\Games\Game.exe"[..]));
+    }
+
+    #[test]
+    fn no_argv0_when_argc_is_zero() {
+        let buf = procargs(0, &["/bin/wine", "", "HOME=/u"]);
+        assert_eq!(argv0_of(&buf), None);
     }
 }
