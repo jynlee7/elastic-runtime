@@ -46,7 +46,10 @@ pub struct Frozen {
     pub scans: u32,
 }
 
-/// The longest a freeze waits for the threads to settle before it gives up.
+/// The longest a freeze waits for the threads to settle before it gives up with
+/// [`io::ErrorKind::TimedOut`]. A suspended thread that is runnable stops only once the scheduler
+/// next puts it on a CPU, and one in a disk wait only once the read completes, so on a loaded
+/// machine the wait is run-queue and disk latency, which no limit bounds.
 const SETTLE_LIMIT_MS: f64 = 1000.0;
 
 /// Suspends `threads`, scans the loader's file once nothing they do can change it, and resumes
@@ -85,7 +88,9 @@ pub fn freeze<T>(
     drop(suspended);
     let (resident, scans, extra) = outcome.map_err(|f| match f {
         Failure::Suspend(kr) => io::Error::other(format!("thread_suspend: kern_return {kr}")),
-        Failure::Settle => io::Error::other("a suspended thread did not settle"),
+        Failure::Settle => {
+            io::Error::new(io::ErrorKind::TimedOut, "a suspended thread did not settle")
+        }
         Failure::Scan(e) => e,
     })?;
     Ok((
@@ -176,6 +181,11 @@ mod tests {
     const MIB: u64 = 1 << 20;
     /// Fits the 8 MiB embedding and one 2 MiB tensor, so each `get` of the embedding evicts.
     const BUDGET: Bytes = Bytes(10 * MIB);
+    const FREEZES: usize = 300;
+    /// A freeze that times out costs the full `SETTLE_LIMIT_MS`, so 50 of them add about a minute
+    /// and mean the worker barely runs. A worker starved at background QoS under 16 busy loops
+    /// timed out at most 28 of 300 times.
+    const SETTLED_FLOOR: usize = FREEZES - 50;
 
     fn calm() -> bool {
         SystemMemory::read().unwrap().pressure == PressureLevel::Normal
@@ -240,9 +250,11 @@ mod tests {
         );
     }
 
-    /// Freezes a thread that cycles the synthetic model's tensors through a 10 MiB budget, 300
-    /// times, and returns the largest frozen `mincore`.
-    fn max_frozen(order: Order) -> Bytes {
+    /// Freezes a thread that cycles the synthetic model's tensors through a 10 MiB budget
+    /// [`FREEZES`] times, and returns the largest frozen `mincore` and how many freezes timed out.
+    /// A freeze that timed out read nothing, so it is skipped; at least [`SETTLED_FLOOR`] must
+    /// settle.
+    fn max_frozen(order: Order) -> (Bytes, usize) {
         let file = crate::bench::serve::tests::model();
         let paths = Paths {
             order,
@@ -253,7 +265,7 @@ mod tests {
             unsafe { Loader::open_with(file.path(), Budget(BUDGET), Box::new(Lru::new()), paths) }
                 .unwrap();
         let ids: Vec<_> = loader.tensors().map(|(id, _)| id).take(6).collect();
-        with_worker(
+        let read: Vec<Bytes> = with_worker(
             |stop| {
                 while !stop.load(Ordering::Relaxed) {
                     for &id in &ids {
@@ -263,36 +275,49 @@ mod tests {
             },
             |threads| {
                 let mut flags = loader.scan_buffer();
-                (0..300)
-                    .map(|_| {
+                (0..FREEZES)
+                    .filter_map(|_| {
                         thread::sleep(std::time::Duration::from_micros(300));
-                        freeze(&loader, threads, &mut flags, || ())
-                            .unwrap()
-                            .0
-                            .resident
+                        match freeze(&loader, threads, &mut flags, || ()) {
+                            Ok((frozen, ())) => Some(frozen.resident),
+                            Err(e) if e.kind() == io::ErrorKind::TimedOut => None,
+                            Err(e) => panic!("{e}"),
+                        }
                     })
-                    .max()
-                    .unwrap()
+                    .collect()
             },
-        )
+        );
+        let skipped = FREEZES - read.len();
+        assert!(
+            read.len() >= SETTLED_FLOOR,
+            "{skipped} of {FREEZES} freezes timed out: too loaded to test on"
+        );
+        if skipped > 0 {
+            eprintln!("{skipped} of {FREEZES} freezes timed out and were skipped");
+        }
+        (read.into_iter().max().unwrap(), skipped)
     }
 
     #[test]
     fn a_frozen_scan_never_finds_the_loader_over_budget() {
         // The kernel only takes pages, so this holds at any pressure.
-        let max = max_frozen(Order::EvictFirst);
+        let (max, _) = max_frozen(Order::EvictFirst);
         assert!(max.0 <= BUDGET.0 + RESIDENT_SLACK.0, "{max:?} in RAM");
     }
 
     #[test]
     fn a_frozen_scan_sees_a_read_before_its_eviction() {
         let was_calm = calm();
-        let max = max_frozen(Order::ReadFirst);
-        if was_calm && calm() {
+        let (max, skipped) = max_frozen(Order::ReadFirst);
+        if !(was_calm && calm()) {
+            eprintln!("pressure was not normal: the read-first control not asserted");
+        } else if skipped > 0 {
+            // A worker too starved to settle rarely stops between its read and its eviction: in
+            // one such run with 24 timeouts, none of the 276 settled freezes caught the overshoot.
+            eprintln!("a freeze timed out: the read-first control not asserted");
+        } else {
             // Reading the embedding before evicting its 8 MiB of victims holds both.
             assert!(max.0 > BUDGET.0 + RESIDENT_SLACK.0, "only {max:?} in RAM");
-        } else {
-            eprintln!("pressure was not normal: the read-first control not asserted");
         }
     }
 }
